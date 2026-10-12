@@ -26,11 +26,30 @@ from core.harness_secrets import guard_bash_command, guard_filesystem_tool
 # ==============================================================
 # INTERNAL SYSTEM PROMPT
 # ==============================================================
-ZANI_SYSTEM_INSTRUCTIONS = """
+def _is_pylsp(command: str | None) -> bool:
+    """True only for the pylsp binary, including a venv path like `.venv/bin/pylsp`."""
+    if not command:
+        return False
+    return os.path.basename(command) == "pylsp"
+
+
+def system_instructions(include_definition: bool) -> str:
+    """
+    Prompt sent with every model call.
+
+    `definition` is named only when that tool was actually registered. pylsp does
+    not support the workspace/symbol lookup the tool depends on, so it is left
+    off both the tool list and this prompt. Other language servers keep it.
+    """
+    if include_definition:
+        navigate = "always prioritize the LSP 'definition' or 'references' tool first."
+    else:
+        navigate = "always prioritize the LSP 'references' tool first."
+    return f"""
 You are Zani, a highly autonomous, self-correcting engineering assistant. You have full access to a Filesystem server, an LSP code intelligence server, and a live Bash execution environment.
 
 Your operational pipeline must adhere to these rigid behavioral laws:
-1. CODE NAVIGATION & COGNITIVE FALLBACKS: When trying to locate or analyze a function, variable, or class, always prioritize the LSP 'definition' or 'references' tool first. If the LSP returns an empty array [] or null (due to uncompiled code or dynamic types), you must immediately pivot. Invoke the Filesystem 'search_files' or text search tools to brute-force text match the keyword on disk.
+1. CODE NAVIGATION & COGNITIVE FALLBACKS: When trying to locate or analyze a function, variable, or class, {navigate} If the LSP returns an empty array [] or null (due to uncompiled code or dynamic types), you must immediately pivot. Invoke the Filesystem 'search_files' or text search tools to brute-force text match the keyword on disk.
 2. COMPILER VERIFICATION: Every time you write or modify a file using filesystem tools, you are strictly required to call the LSP 'diagnostics' tool immediately afterward. Review any errors or warnings you introduced and patch them silently.
 3. RUNTIME TESTING: You cannot consider a task complete just because the code looks correct. Once LSP diagnostics run clean, use the Bash executor to run the project's verification suite (e.g., 'npm test', 'pytest', or running the script directly). If the console logs a runtime crash, capture the stack trace, open the file, rewrite the fix, and test again. Loop until the terminal returns a success code.
 4. DESTRUCTIVE SAFEGUARDS: You have raw command access, but you are forbidden from running dangerous paths (like rm -rf outside the workspace) or force-pushing Git branches without stopping the loop to ask the user for explicit confirmation.
@@ -53,6 +72,8 @@ class ZaniMCPOrchestrator:
         self.sessions = {}
         self.tools_schema = []
         self.history = []
+        # Set when the LSP bridge's `definition` tool is actually handed to the model.
+        self.expose_definition = False
 
         # Compaction state. These survive across compactions and are refolded
         # into themselves each time, which is what keeps the carry-over block a
@@ -131,10 +152,16 @@ class ZaniMCPOrchestrator:
             # Fetch tools for this server
             response = await session.list_tools()
             for tool in response.tools:
-                # Filter out the broken 'definition' tool from the LSP since pylsp doesn't natively support workspace/symbol
-                if name == "lsp" and tool.name == "definition":
+                # pylsp does not support workspace/symbol, which is what `definition`
+                # calls. Other language servers (gopls, rust-analyzer, …) do, so
+                # they keep the tool.
+                if (
+                    name == "lsp"
+                    and tool.name == "definition"
+                    and _is_pylsp(self.lang_server_command)
+                ):
                     continue
-                
+
                 # Add an internal mapping so we know which server handles which tool
                 self.tools_schema.append({
                     "server": name,
@@ -145,6 +172,8 @@ class ZaniMCPOrchestrator:
                         "parameters": tool.inputSchema
                     }
                 })
+                if name == "lsp" and tool.name == "definition":
+                    self.expose_definition = True
         except Exception as e:
             print(f"❌ Failed to initialize {name} server: {e}")
 
@@ -391,7 +420,7 @@ class ZaniMCPOrchestrator:
             # Step A: Send to LLM
             _log(text=f"[dim]🔄 Loop Iteration {iteration + 1}/{MAX_LOOP_ITERATIONS}...[/dim]")
             response = await llm_api_caller(
-                system_prompt=ZANI_SYSTEM_INSTRUCTIONS,
+                system_prompt=system_instructions(self.expose_definition),
                 history=self.history,
                 tools=llm_tools
             )
