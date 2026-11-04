@@ -30,14 +30,21 @@ dependencies = [
     "python-lsp-server==1.14.0",
 ]
 
-# Host CLI is the Docker launcher script `zani` at repo root — not a pip entry point.
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+]
+
+[project.scripts]
+zani = "zani:main"
 
 [tool.setuptools]
 py-modules = ["zani"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["core", "core.*", "config", "assets"]
+include = ["core", "core.*", "config", "assets", "core.web", "core.web.*"]
 
 [tool.setuptools.package-data]
 config = ["*.yaml", "*.yml"]

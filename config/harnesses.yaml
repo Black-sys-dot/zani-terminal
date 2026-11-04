@@ -1,0 +1,55 @@
+# Third-party CLI harness catalog for Zani Platform.
+# Zani does not install these — it only discovers and launches what you have on PATH.
+# Extend or override in <project>/.zani/harnesses.yaml (merged by id).
+
+harnesses:
+  - id: zani
+    name: Zani TUI
+    description: Built-in MCP agent + terminal UI (this repo).
+    kind: builtin
+    builtin: tui
+    default: true
+
+  - id: claude-code
+    name: Claude Code
+    description: Anthropic Claude Code CLI harness.
+    kind: cli
+    command: ["claude"]
+    detect: claude
+
+  - id: cursor-agent
+    name: Cursor CLI
+    description: Cursor agent CLI (when installed as `cursor` or `cursor-agent`).
+    kind: cli
+    command: ["cursor", "agent"]
+    detect: cursor
+
+  - id: codex
+    name: Codex CLI
+    description: OpenAI Codex-style CLI harness.
+    kind: cli
+    command: ["codex"]
+    detect: codex
+
+  - id: opencode
+    name: OpenCode
+    description: OpenCode terminal agent.
+    kind: cli
+    command: ["opencode"]
+    detect: opencode
+
+  - id: antigravity
+    name: Antigravity CLI
+    description: Placeholder — set command/detect to match your local Antigravity install.
+    kind: cli
+    command: ["antigravity"]
+    detect: antigravity
+    enabled: false
+
+  - id: commandcode
+    name: Command Code AI
+    description: Placeholder — set command/detect to match your local install.
+    kind: cli
+    command: ["commandcode"]
+    detect: commandcode
+    enabled: false

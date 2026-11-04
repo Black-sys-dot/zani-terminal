@@ -1,4 +1,11 @@
 #!/usr/bin/env python3
+"""
+Zani Platform entrypoint.
+
+`zani` / `zani web`       — Harness web app (agents + in-browser terminals)
+`zani tui`                — built-in Zani MCP agent TUI harness
+`zani harness …`          — list / run / doctor third-party harnesses
+"""
 import argparse
 import asyncio
 import os
@@ -8,14 +15,15 @@ import sys
 import yaml
 from rich.console import Console
 
-from core.zani_brain import ZaniBrain
-from core.mcp_orchestrator import ZaniMCPOrchestrator
-
 console = Console()
 
 
+def repo_root() -> str:
+    return os.path.dirname(os.path.abspath(__file__))
+
+
 def load_config():
-    base = os.path.dirname(os.path.abspath(__file__))
+    base = repo_root()
     path = os.path.join(base, "config", "settings.yaml")
     if not os.path.exists(path):
         return {}
@@ -31,19 +39,34 @@ def _apply_env_file(path):
                 line = line.strip()
                 if line and not line.startswith("#") and "=" in line:
                     key, val = line.split("=", 1)
-                    os.environ[key.strip()] = val.strip().strip('"').strip("'")
+                    key = key.strip()
+                    val = val.strip().strip('"').strip("'")
+                    # A blank placeholder must not erase a key already loaded
+                    # from the install `.env`. A real value still overrides.
+                    if val == "" and os.environ.get(key):
+                        continue
+                    os.environ[key] = val
     except OSError:
         pass
 
 
+def _install_env_paths():
+    """Repo `.env` beside this file, plus the Docker mount at `/app/.env`."""
+    beside = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    paths = [beside]
+    app_env = "/app/.env"
+    if app_env != beside:
+        paths.append(app_env)
+    return paths
+
+
 def load_env_file(project_dir=None):
     """Install `.env` then project `.zani.env` (later entries override)."""
-    install_env = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
     if project_dir is None:
         project_dir = os.getcwd()
     project_env = os.path.join(project_dir, ".zani.env")
 
-    for path in (install_env, project_env):
+    for path in (*_install_env_paths(), project_env):
         _apply_env_file(path)
 
 
@@ -71,14 +94,21 @@ def resolve_model_settings(cfg):
     return provider, api_key_env, model_name
 
 
+def require_api_key(provider: str, api_key_env: str, project_dir: str) -> str:
+    api_key = os.getenv(api_key_env)
+    if api_key:
+        return api_key
+    project_env = os.path.join(project_dir, ".zani.env")
+    looked = ", ".join(_install_env_paths())
+    sys.exit(
+        f"Missing API key for provider '{provider}'. "
+        f"Set {api_key_env} in {project_env}, {looked}, or your shell environment."
+    )
+
+
 def detect_lsp_command(target_project):
     """
     Pick an LSP server for the target project, degrading gracefully.
-
-    Python is Zani's default ecosystem and its server ships with the install.
-    Other languages need their server installed separately; when it is missing
-    we return None and the filesystem server's global search still covers code
-    navigation.
     """
     base_dir = os.path.dirname(os.path.abspath(__file__))
     pylsp_path = os.path.join(base_dir, ".venv", "bin", "pylsp")
@@ -112,6 +142,7 @@ def detect_lsp_command(target_project):
 
 
 async def run_tui(brain, args):
+    from core.mcp_orchestrator import ZaniMCPOrchestrator
     from core.tui import launch_tui
 
     target_project = os.getcwd()
@@ -130,46 +161,179 @@ async def run_tui(brain, args):
         await orchestrator.shutdown()
 
 
-def main():
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="zani",
-        description="Agentic CLI terminal with project-aware reasoning.",
+        description="Zani Platform — orchestrate BYO agent CLIs or run the built-in TUI harness.",
     )
-    sub = parser.add_subparsers(dest="cmd", required=True)
+    sub = parser.add_subparsers(dest="cmd")
 
-    tui_parser = sub.add_parser("tui", help="Launch the Zani terminal UI")
+    platform_p = sub.add_parser(
+        "platform",
+        help="Alias for `zani web`",
+    )
+    platform_p.add_argument("--host", default="127.0.0.1")
+    platform_p.add_argument("--port", type=int, default=8787)
+    platform_p.add_argument("--project", default=None, help="Project directory to serve")
+    platform_p.add_argument("--open", action="store_true", help="Open browser")
+    web_p = sub.add_parser(
+        "web",
+        help="Harness web UI — manage agents, run CLIs in the browser",
+    )
+    web_p.add_argument("--host", default="127.0.0.1")
+    web_p.add_argument("--port", type=int, default=8787)
+    web_p.add_argument("--project", default=None, help="Project directory to serve")
+    web_p.add_argument("--open", action="store_true", help="Open browser")
+
+    tui_parser = sub.add_parser("tui", help="Built-in Zani agent TUI harness")
     tui_parser.add_argument(
         "--zani",
         action="store_true",
-        help="Full Zani visual profile (default: base TUI without character harness)",
+        help="Full Zani visual profile (default: base TUI)",
     )
 
-    args = parser.parse_args()
+    harness = sub.add_parser("harness", help="Third-party CLI harnesses")
+    hsub = harness.add_subparsers(dest="harness_cmd", required=True)
+    hsub.add_parser("list", help="List harnesses and install status")
+    hsub.add_parser("doctor", help="Check which harnesses are on PATH")
+    run_p = hsub.add_parser("run", help="Run a CLI harness in the current project")
+    run_p.add_argument("harness_id", help="Harness id from config/harnesses.yaml")
+    run_p.add_argument("extra", nargs=argparse.REMAINDER, help="Args passed to the CLI")
 
-    cfg = load_config()
-    provider, api_key_env, model_name = resolve_model_settings(cfg)
-    project_dir = os.getcwd()
+    sub.add_parser(
+        "install",
+        help="Put `zani` on PATH (~/.local/bin) — run once after clone",
+    )
 
-    if args.cmd == "tui":
-        ensure_project_zani_env(project_dir, api_key_env)
+    return parser
 
-    load_env_file(project_dir)
 
-    api_key = os.getenv(api_key_env)
-    if not api_key:
-        project_env = os.path.join(project_dir, ".zani.env")
-        install_env = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-        sys.exit(
-            f"Missing API key for provider '{provider}'. "
-            f"Set {api_key_env} in {project_env}, {install_env}, or your shell environment."
+def cmd_install() -> None:
+    """Symlink repo launcher + pip install editable so `zani` works from anywhere."""
+    root = repo_root()
+    launcher = os.path.join(root, "zani")
+    if not os.path.isfile(launcher):
+        console.print("[red]Missing repo launcher script (zani).[/]")
+        raise SystemExit(1)
+
+    dest = os.path.join(os.path.expanduser("~"), ".local", "bin", "zani")
+    os.makedirs(os.path.dirname(dest), exist_ok=True)
+    if os.path.lexists(dest):
+        os.remove(dest)
+    os.symlink(os.path.abspath(launcher), dest)
+    console.print(f"[green]Linked[/] {dest} → {launcher}")
+
+    venv_py = os.path.join(root, ".venv", "bin", "pip")
+    if os.path.isfile(venv_py):
+        import subprocess
+
+        console.print("[dim]Installing editable package into .venv…[/]")
+        subprocess.run([venv_py, "install", "-e", f"{root}[web]"], check=False)
+    else:
+        console.print(
+            "[yellow]No .venv yet — run:[/]\n"
+            f"  cd {root} && python3 -m venv .venv && .venv/bin/pip install -e ."
         )
 
-    brain = ZaniBrain(api_key, model_name, provider=provider)
+    console.print(
+        "\n[bold]Add to PATH if needed[/] (once, in ~/.bashrc or ~/.zshrc):\n"
+        '  export PATH="$HOME/.local/bin:$PATH"\n'
+        "\nThen from any project: [bold]zani[/]  or  [bold]zani tui[/]"
+    )
 
-    if args.cmd == "tui":
-        asyncio.run(run_tui(brain, args))
-    else:
+
+def cmd_web(project_dir: str, host: str, port: int, open_browser: bool) -> None:
+    try:
+        import uvicorn
+    except ImportError:
+        raise SystemExit(
+            "Web harness needs extra deps: pip install -e '.[web]' (from the zani repo)"
+        )
+    from core.web.app import create_app
+
+    app = create_app(project_dir)
+    url = f"http://{host}:{port}"
+    console.print(f"[cyan]Zani Harness[/] → {url}  (project: {project_dir})")
+    console.print("[dim]Build UI once: cd web && npm install && npm run build[/]")
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(url)
+    uvicorn.run(app, host=host, port=port)
+
+
+def delegate_tui_to_docker(args) -> bool:
+    """Use the repo Docker launcher for `zani tui` when available."""
+    if os.environ.get("ZANI_HOST_TUI") == "1":
+        return False
+    launcher = os.path.join(repo_root(), "zani")
+    if not os.path.isfile(launcher) or not shutil.which("docker"):
+        return False
+    argv = [launcher, "tui"]
+    if getattr(args, "zani", False):
+        argv.append("--zani")
+    os.execv(launcher, argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    cmd = args.cmd
+    if cmd is None:
+        cmd = "web"
+
+    project_dir = os.getcwd()
+    if cmd in ("platform", "web"):
+        override = getattr(args, "project", None)
+        if override:
+            project_dir = os.path.abspath(os.path.expanduser(override))
+    load_env_file(project_dir)
+
+    if cmd == "install":
+        cmd_install()
+        return
+
+    if cmd in ("platform", "web"):
+        host = getattr(args, "host", "127.0.0.1")
+        port = getattr(args, "port", 8787)
+        open_browser = getattr(args, "open", False)
+        cmd_web(project_dir, host, port, open_browser)
+        return
+
+    if cmd == "harness":
+        from core.platform.cli import (
+            cmd_harness_doctor,
+            cmd_harness_list,
+            cmd_harness_run,
+        )
+
+        if args.harness_cmd == "list":
+            cmd_harness_list(project_dir)
+            return
+        if args.harness_cmd == "doctor":
+            raise SystemExit(cmd_harness_doctor(project_dir))
+        if args.harness_cmd == "run":
+            extra = list(args.extra)
+            if extra and extra[0] == "--":
+                extra = extra[1:]
+            raise SystemExit(cmd_harness_run(args.harness_id, extra, project_dir))
         parser.print_help()
+        return
+
+    if cmd == "tui":
+        delegate_tui_to_docker(args)
+        cfg = load_config()
+        provider, api_key_env, model_name = resolve_model_settings(cfg)
+        ensure_project_zani_env(project_dir, api_key_env)
+        from core.zani_brain import ZaniBrain
+
+        api_key = require_api_key(provider, api_key_env, project_dir)
+        brain = ZaniBrain(api_key, model_name, provider=provider)
+        asyncio.run(run_tui(brain, args))
+        return
+
+    parser.print_help()
 
 
 if __name__ == "__main__":
