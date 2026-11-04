@@ -35,4 +35,4 @@ ENV TERM=xterm-256color \
 
 # No pip console script on host installs; inside the image invoke the module directly.
 ENTRYPOINT ["python3", "-m", "zani"]
-CMD ["tui"]
+CMD ["platform"]
