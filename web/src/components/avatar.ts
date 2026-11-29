@@ -1,6 +1,7 @@
-import type { Agent } from "../api";
+import type { Agent, Workspace } from "../api";
 import { el } from "../dom";
-import { avatarTone, logoUrl } from "../format";
+import { avatarTone, logoUrl, nameInitials, workspaceLogoUrl } from "../format";
+import { getWorkspaceIconSvg } from "../workspace-icons";
 
 export function fillAvatar(avatar: HTMLElement, agent: Agent): void {
   const letter = (agent.name.trim().charAt(0) || "?").toUpperCase();
@@ -14,12 +15,70 @@ export function fillAvatar(avatar: HTMLElement, agent: Agent): void {
   image.onerror = () => {
     avatar.textContent = letter;
   };
-  image.src = logoUrl(agent.id);
+  image.src = logoUrl(agent.id, agent.logo_path);
   avatar.replaceChildren(image);
 }
 
 export function createAvatar(agent: Agent): HTMLElement {
   const node = el("span", { class: "agent-avatar" });
   fillAvatar(node, agent);
+  return node;
+}
+
+function renderWorkspaceBadge(avatar: HTMLElement, iconId: string | undefined, initials: string): void {
+  const svg = getWorkspaceIconSvg(iconId || "");
+  if (svg) {
+    const iconSpan = el("span", { class: "ws-avatar-icon", html: svg });
+    avatar.append(iconSpan);
+    return;
+  }
+
+  if (iconId && iconId !== "default" && iconId !== "▦") {
+    avatar.textContent = iconId;
+    return;
+  }
+
+  avatar.textContent = initials;
+}
+
+export function fillWorkspaceAvatar(avatar: HTMLElement, workspace: Workspace): void {
+  const tone = avatarTone(workspace.name);
+  const initials = nameInitials(workspace.name);
+  if (!avatar.classList.contains("mini-avatar")) {
+    avatar.classList.add("workspace-avatar");
+  }
+  avatar.classList.add(tone);
+  for (const cls of Array.from(avatar.classList)) {
+    if (cls.startsWith("tone-") && cls !== tone) {
+      avatar.classList.remove(cls);
+    }
+  }
+  avatar.replaceChildren();
+
+  if (workspace.logo_path) {
+    const image = new Image();
+    image.alt = "";
+    image.className = "workspace-avatar-img";
+    image.onerror = () => {
+      avatar.replaceChildren();
+      renderWorkspaceBadge(avatar, workspace.icon, initials);
+    };
+    image.src = workspaceLogoUrl(workspace.id, workspace.logo_path);
+    avatar.append(image);
+    return;
+  }
+
+  renderWorkspaceBadge(avatar, workspace.icon, initials);
+}
+
+export function createWorkspaceAvatar(workspace: Workspace): HTMLElement {
+  const node = el("span", { class: "workspace-avatar" });
+  fillWorkspaceAvatar(node, workspace);
+  return node;
+}
+
+export function createMiniAvatar(workspace: Workspace): HTMLElement {
+  const node = el("span", { class: "mini-avatar" });
+  fillWorkspaceAvatar(node, workspace);
   return node;
 }

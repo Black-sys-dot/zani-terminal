@@ -1,8 +1,16 @@
-import { api, type Agent, type Session, type Settings, type Workspace } from "./api";
+import { api, type Agent, type Session, type Settings, type Workspace, type WorkspaceFolder } from "./api";
 import { AgentList } from "./components/agent-list";
+import { fillWorkspaceAvatar } from "./components/avatar";
+import { CommandPalette, type PaletteItem } from "./components/command-palette";
 import { FormDialog } from "./components/dialog";
+import { PaneAgentDialog } from "./components/pane-agent-dialog";
+import { SettingsDialog } from "./components/settings-dialog";
 import { Toaster } from "./components/toast";
-import { WorkspaceDialog } from "./components/workspace-dialog";
+import { WorkspaceDialog, type WorkspaceConfig } from "./components/workspace-dialog";
+import {
+  WorkspaceEditDialog,
+  type WorkspaceEditConfig,
+} from "./components/workspace-edit-dialog";
 import { WorkspaceList } from "./components/workspace-list";
 import { el } from "./dom";
 import {
@@ -14,7 +22,7 @@ import {
   shortcutLabel,
 } from "./format";
 import { icons } from "./icons";
-import { native, nativeInfo, pickNativeFolder } from "./platform";
+import { native, nativeInfo, openExternalUrl, pickNativeFolder } from "./platform";
 import { installShortcuts } from "./shortcuts";
 import {
   createStore,
@@ -23,11 +31,25 @@ import {
   type State,
 } from "./state";
 import { SessionTerminal } from "./terminal";
+import {
+  THEMES,
+  applyPreferences,
+  loadPreferences,
+  savePreferences,
+  type SurfaceStyle,
+  type UIPreferences,
+} from "./themes";
 
 const LS_AGENT = "zani.agent";
 const LS_WORKSPACE = "zani.workspace";
 const LS_CWDS = "zani.cwds";
+const LS_SIDEBAR_WIDTH = "zani.sidebar.width";
+const LS_SIDEBAR_COLLAPSED = "zani.sidebar.collapsed";
 const MAX_RECENT_CWDS = 6;
+const SIDEBAR_DEFAULT = 280;
+const SIDEBAR_RAIL = 64;
+const SIDEBAR_EXPANDED_MIN = 208;
+const SIDEBAR_MAX = 420;
 
 type PaneRuntime = {
   index: number;
@@ -44,74 +66,96 @@ type WorkspaceRuntime = {
   grid: HTMLElement;
   panes: PaneRuntime[];
   starting: boolean;
+  maximizedPane: number | null;
+  colWeights: number[];
+  rowWeights: number[];
 };
 
 const SHELL = `
 <div class="shell">
-  <aside class="sidebar">
+  <aside class="sidebar" id="sidebar">
     <header class="brand">
-      <div class="brand-mark"><img src="/logo.png" alt="" /></div>
+      <div class="brand-mark" data-rail-label="Zani Harness"><img src="/logo.png" alt="" /></div>
       <div class="brand-copy">
         <h1>Zani</h1>
         <p>Harness</p>
       </div>
       <span class="brand-tag" id="brand-tag">local</span>
+      <button class="sidebar-toggle" id="sidebar-toggle" type="button" title="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true">
+        ${icons.chevronLeft}
+      </button>
     </header>
 
     <div class="project-row">
-      <button class="project-chip" id="project-chip" type="button" title="Copy project path">
+      <button class="project-chip" id="project-chip" type="button" title="Copy project path" data-rail-label="Project">
         <span class="project-icon">${icons.folder}</span>
         <span class="project-path" id="project-path">Loading project…</span>
         <span class="project-copy">${icons.copy}</span>
       </button>
-      <button class="icon-btn project-switch" id="project-switch" type="button" title="Open project" aria-label="Open project">${icons.folder}</button>
+      <button class="icon-btn project-switch" id="project-switch" type="button" title="Open project" aria-label="Open project" data-rail-label="Open project">${icons.folder}</button>
     </div>
 
     <div class="section-row">
-      <span class="section-title">Workspaces <span class="agent-count" id="workspace-count"></span></span>
-      <button class="icon-btn" id="new-workspace" type="button" title="New workspace" aria-label="New workspace">${icons.plus}</button>
+      <span class="section-title" title="Hold and drag a workspace onto another to create a folder">Workspaces <span class="agent-count" id="workspace-count"></span></span>
+      <button class="icon-btn" id="new-workspace-folder" type="button" title="New workspace folder" aria-label="New workspace folder">${icons.folder}</button>
+      <button class="icon-btn" id="new-workspace" type="button" title="New workspace" aria-label="New workspace" data-rail-label="New workspace">${icons.plus}</button>
     </div>
     <div class="workspace-list" id="workspace-list"></div>
 
     <div class="section-row">
       <span class="section-title">Agents <span class="agent-count" id="agent-count"></span></span>
-      <button class="icon-btn" id="add-agent" type="button" title="Add agent" aria-label="Add agent">${icons.plus}</button>
+      <button class="icon-btn" id="add-agent" type="button" title="Add agent" aria-label="Add agent" data-rail-label="Add agent">${icons.plus}</button>
     </div>
     <div class="agent-list" id="agent-list"></div>
 
     <footer class="sidebar-foot">
-      <div class="cwd-mode" role="group" aria-label="Workspace directory">
-        <button class="seg" id="mode-project" type="button" aria-pressed="true">This project</button>
-        <button class="seg" id="mode-custom" type="button" aria-pressed="false">Choose…</button>
-      </div>
-      <button class="btn btn-primary launch-btn" id="new-workspace-btn" type="button">
+      <button class="btn btn-primary launch-btn" id="new-workspace-btn" type="button" data-rail-label="New workspace">
         ${icons.grid}
         <span>New workspace</span>
         <kbd>${shortcutLabel("Cmd+↵")}</kbd>
       </button>
       <div class="foot-row">
-        <button class="link-btn" id="shortcuts-btn" type="button">${icons.keyboard}<span>Shortcuts</span></button>
+        <div class="foot-actions">
+          <button class="link-btn" id="foot-palette" type="button" title="Command palette (Ctrl+Shift+K)" data-rail-label="Command palette">${icons.search}<span>Palette</span></button>
+          <button class="link-btn" id="foot-settings" type="button" title="Appearance & Settings (Ctrl+,)" data-rail-label="Settings">${icons.settings}<span>Settings</span></button>
+          <button class="link-btn" id="shortcuts-btn" type="button" title="Keyboard shortcuts (?)" data-rail-label="Shortcuts">${icons.keyboard}</button>
+        </div>
         <span class="foot-project" id="foot-project"></span>
       </div>
     </footer>
+    <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="${SIDEBAR_RAIL}" aria-valuemax="${SIDEBAR_MAX}" aria-valuenow="${SIDEBAR_DEFAULT}" tabindex="0" title="Drag to resize sidebar"></div>
   </aside>
 
   <main class="main">
+    <button class="zen-exit-pill" id="zen-exit-btn" type="button" title="Exit Zen mode (Ctrl+Shift+Z)">
+      ${icons.minimize}<span>Exit Zen</span>
+    </button>
+
     <div class="mobile-bar">
       <button class="icon-btn" id="menu-btn" type="button" aria-label="Open sidebar">${icons.menu}</button>
       <span class="mobile-title">Zani Harness</span>
+      <button class="icon-btn" id="mobile-settings" type="button" aria-label="Settings">${icons.settings}</button>
       <button class="icon-btn" id="mobile-new-workspace" type="button" aria-label="New workspace">${icons.plus}</button>
     </div>
 
     <div class="workspace-bar" id="workspace-bar" hidden>
       <div class="workspace-heading">
-        <span class="workspace-kicker">Workspace</span>
+        <div class="workspace-avatar workspace-bar-avatar" id="workspace-avatar"></div>
         <strong id="workspace-name"></strong>
-        <span class="workspace-meta" id="workspace-meta"></span>
+        <button class="workspace-meta-pill" id="workspace-meta" type="button" title="Edit workspace layout & agents"></button>
+        <button class="workspace-cwd" id="workspace-cwd" type="button" title="Edit workspace folders">
+          <span class="workspace-cwd-icon">${icons.folder}</span>
+          <span class="workspace-cwd-text" id="workspace-cwd-text"></span>
+        </button>
       </div>
       <div class="workspace-actions">
         <button class="btn btn-ghost btn-sm" id="start-all" type="button">${icons.play}<span>Start all</span></button>
         <button class="btn btn-ghost btn-sm" id="stop-all" type="button">${icons.stop}<span>Stop all</span></button>
+        <button class="btn btn-ghost btn-sm" id="edit-workspace-top" type="button" title="Edit workspace name, icon, layout, or agents">${icons.edit}<span>Edit</span></button>
+        <span class="bar-divider" aria-hidden="true"></span>
+        <button class="icon-btn bar-icon-btn" id="palette-btn" type="button" title="Command palette (Ctrl+Shift+K)" aria-label="Command palette">${icons.search}</button>
+        <button class="icon-btn bar-icon-btn" id="zen-btn" type="button" title="Toggle Zen mode (Ctrl+Shift+Z)" aria-label="Toggle Zen mode">${icons.zen}</button>
+        <button class="icon-btn bar-icon-btn" id="settings-btn" type="button" title="Themes & Settings (Ctrl+,)" aria-label="Themes & Settings">${icons.palette}</button>
         <button class="btn btn-ghost btn-sm" id="new-workspace-top" type="button">${icons.plus}<span>New</span></button>
       </div>
     </div>
@@ -121,9 +165,9 @@ const SHELL = `
     <section class="empty-state" id="empty-state">
       <div class="hero">
         <div class="hero-copy">
-          <p class="kicker">No workspace</p>
+          <p class="kicker">Multi-Agent Terminal Studio</p>
           <h2>Run a grid of agents in <span class="hero-project" id="hero-project">this project</span></h2>
-          <p class="hero-sub">Choose 1, 2, 4, 6, or 8 panes, assign agents and quantities, and watch the whole workspace at once.</p>
+          <p class="hero-sub">Choose 1, 2, 4, 6, or 8 panes, mix CLIs freely, resize pane splits, and customize your studio palette.</p>
           <div class="hero-actions">
             <button class="btn btn-primary btn-lg" id="hero-new-workspace" type="button">
               ${icons.grid}<span>New workspace</span>
@@ -131,25 +175,37 @@ const SHELL = `
             <button class="btn btn-ghost btn-lg" id="hero-add" type="button">
               ${icons.plus}<span>Add agent</span>
             </button>
+            <button class="btn btn-ghost btn-lg" id="hero-settings" type="button">
+              ${icons.palette}<span>Themes</span>
+            </button>
+          </div>
+          <div class="hero-templates" id="hero-templates">
+            <span class="hero-templates-label">Quick start:</span>
+            <button class="template-pill" type="button" data-slots="1">${icons.bolt}<span>1×1 Solo</span></button>
+            <button class="template-pill" type="button" data-slots="2">${icons.bolt}<span>2×1 Pair</span></button>
+            <button class="template-pill" type="button" data-slots="4">${icons.bolt}<span>2×2 Swarm</span></button>
           </div>
           <dl class="legend">
             <div><dt><kbd>${shortcutLabel("Cmd")}</kbd><kbd>↵</kbd></dt><dd>New workspace</dd></div>
-            <div><dt><kbd>Ctrl</kbd><kbd>Tab</kbd></dt><dd>Next workspace</dd></div>
-            <div><dt><kbd>Alt</kbd><kbd>1–9</kbd></dt><dd>Jump to workspace</dd></div>
+            <div><dt><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>K</kbd></dt><dd>Command palette</dd></div>
+            <div><dt><kbd>Ctrl</kbd><kbd>,</kbd></dt><dd>Themes & Settings</dd></div>
             <div><dt><kbd>?</kbd></dt><dd>All shortcuts</dd></div>
           </dl>
         </div>
-        <div class="workspace-preview" aria-hidden="true">
-          <div class="preview-head">
-            <span class="preview-dots"><i></i><i></i><i></i></span>
-            <span class="preview-title">workspace · 2×2</span>
+        <div class="hero-visual">
+          <div class="workspace-preview" aria-hidden="true">
+            <div class="preview-head">
+              <span class="preview-dots"><i></i><i></i><i></i></span>
+              <span class="preview-title">workspace · 2×2</span>
+            </div>
+            <div class="preview-grid">
+              <div class="preview-pane"><span class="pip pip--live"></span><span class="preview-agent">cursor</span><em>live</em></div>
+              <div class="preview-pane"><span class="pip pip--live"></span><span class="preview-agent">claude</span><em>live</em></div>
+              <div class="preview-pane"><span class="pip pip--connecting"></span><span class="preview-agent">codex</span><em>starting</em></div>
+              <div class="preview-pane"><span class="pip pip--live"></span><span class="preview-agent">zani</span><em>live</em></div>
+            </div>
           </div>
-          <div class="preview-grid">
-            <div class="preview-pane"><span class="pip pip--live"></span><span class="preview-agent">cursor</span><em>live</em></div>
-            <div class="preview-pane"><span class="pip pip--live"></span><span class="preview-agent">claude</span><em>live</em></div>
-            <div class="preview-pane"><span class="pip pip--connecting"></span><span class="preview-agent">codex</span><em>starting</em></div>
-            <div class="preview-pane"><span class="pip pip--live"></span><span class="preview-agent">zani</span><em>live</em></div>
-          </div>
+          <div class="hero-theme-bar" id="hero-theme-bar" title="Preview themes live"></div>
         </div>
       </div>
     </section>
@@ -195,9 +251,19 @@ function loadRecentCwds(): string[] {
   }
 }
 
+function loadSidebarWidth(): number {
+  if (!readStorage(LS_SIDEBAR_WIDTH).trim()) return SIDEBAR_DEFAULT;
+  const value = Number(readStorage(LS_SIDEBAR_WIDTH));
+  if (!Number.isFinite(value)) return SIDEBAR_DEFAULT;
+  return Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_EXPANDED_MIN, value));
+}
+
 function buildHelpDialog(): HTMLDialogElement {
   const rows: Array<[string[], string]> = [
     [[shortcutLabel("Cmd"), "↵"], "Create a new workspace"],
+    [["Ctrl", "Shift", "K"], "Open command palette"],
+    [["Ctrl", ","], "Open Appearance & Settings"],
+    [["Ctrl", "Shift", "Z"], "Toggle Zen mode"],
     [["Ctrl", "Tab"], "Next workspace"],
     [["Ctrl", "Shift", "Tab"], "Previous workspace"],
     [["Alt", "1–9"], "Jump to a workspace"],
@@ -241,14 +307,24 @@ class HarnessApp {
   private readonly toaster: Toaster;
   private readonly agentList: AgentList;
   private readonly workspaceList: WorkspaceList;
+  private workspaceFolders: WorkspaceFolder[] = [];
   private readonly workspaceViews = new Map<string, WorkspaceRuntime>();
   private readonly sessionsByWorkspace = new Map<string, Map<number, PaneSession>>();
   private readonly agentDialog: FormDialog;
   private readonly cwdDialog: FormDialog;
   private readonly confirmDialog: FormDialog;
   private readonly workspaceDialog: WorkspaceDialog;
+  private readonly workspaceEditDialog: WorkspaceEditDialog;
+  private readonly paneAgentDialog: PaneAgentDialog;
+  private readonly settingsDialog: SettingsDialog;
+  private readonly commandPalette: CommandPalette;
   private readonly helpDialog: HTMLDialogElement;
 
+  private readonly sidebar: HTMLElement;
+  private readonly sidebarToggle: HTMLButtonElement;
+  private readonly sidebarResizer: HTMLElement;
+  private readonly railTip: HTMLElement;
+  private readonly mobileSidebar = window.matchMedia("(max-width: 820px)");
   private readonly brandTag: HTMLElement;
   private readonly projectPath: HTMLElement;
   private readonly projectChip: HTMLButtonElement;
@@ -256,32 +332,55 @@ class HarnessApp {
   private readonly workspaceCount: HTMLElement;
   private readonly agentCount: HTMLElement;
   private readonly addAgentBtn: HTMLButtonElement;
-  private readonly modeProject: HTMLButtonElement;
-  private readonly modeCustom: HTMLButtonElement;
   private readonly newWorkspaceBtn: HTMLButtonElement;
   private readonly footProject: HTMLElement;
   private readonly menuBtn: HTMLButtonElement;
   private readonly mobileNewWorkspace: HTMLButtonElement;
   private readonly workspaceBar: HTMLElement;
+  private readonly workspaceAvatar: HTMLElement;
   private readonly workspaceName: HTMLElement;
   private readonly workspaceMeta: HTMLElement;
+  private readonly workspaceCwd: HTMLButtonElement;
+  private readonly workspaceCwdText: HTMLElement;
   private readonly startAllBtn: HTMLButtonElement;
   private readonly stopAllBtn: HTMLButtonElement;
+  private readonly editWorkspaceTopBtn: HTMLButtonElement;
+  private readonly zenBtn: HTMLButtonElement;
+  private readonly zenExitBtn: HTMLButtonElement;
   private readonly stage: HTMLElement;
   private readonly emptyState: HTMLElement;
   private readonly heroProject: HTMLElement;
+  private readonly heroThemeBar: HTMLElement;
   private readonly scrim: HTMLElement;
 
+  private prefs: UIPreferences = loadPreferences();
+  private readonly busySessions = new Map<string, string>();
   private launching = false;
   private packaged = false;
   private channel = "production";
   private editingAgent: Agent | null = null;
   private recentCwds = loadRecentCwds();
-  private pendingWorkspaceCwd = "";
+  private sidebarExpandedWidth = loadSidebarWidth();
+  private sidebarCollapsed = readStorage(LS_SIDEBAR_COLLAPSED) === "1";
+  private sidebarWidth = SIDEBAR_DEFAULT;
+  private sidebarDragging = false;
+  private sidebarDragStartX = 0;
+  private sidebarDragStartWidth = 0;
+  private railTipTarget: HTMLElement | null = null;
 
   constructor(root: HTMLElement) {
     this.root = root;
     root.innerHTML = SHELL;
+    applyPreferences(this.prefs);
+
+    this.sidebar = must<HTMLElement>(root, "#sidebar");
+    this.sidebarToggle = must<HTMLButtonElement>(root, "#sidebar-toggle");
+    this.sidebarResizer = must<HTMLElement>(root, "#sidebar-resizer");
+    this.railTip = el("div", {
+      class: "rail-tip",
+      attrs: { role: "tooltip", hidden: true },
+    });
+    document.body.append(this.railTip);
 
     this.brandTag = must<HTMLElement>(root, "#brand-tag");
     this.projectPath = must<HTMLElement>(root, "#project-path");
@@ -290,20 +389,25 @@ class HarnessApp {
     this.workspaceCount = must<HTMLElement>(root, "#workspace-count");
     this.agentCount = must<HTMLElement>(root, "#agent-count");
     this.addAgentBtn = must<HTMLButtonElement>(root, "#add-agent");
-    this.modeProject = must<HTMLButtonElement>(root, "#mode-project");
-    this.modeCustom = must<HTMLButtonElement>(root, "#mode-custom");
     this.newWorkspaceBtn = must<HTMLButtonElement>(root, "#new-workspace-btn");
     this.footProject = must<HTMLElement>(root, "#foot-project");
     this.menuBtn = must<HTMLButtonElement>(root, "#menu-btn");
     this.mobileNewWorkspace = must<HTMLButtonElement>(root, "#mobile-new-workspace");
     this.workspaceBar = must<HTMLElement>(root, "#workspace-bar");
+    this.workspaceAvatar = must<HTMLElement>(root, "#workspace-avatar");
     this.workspaceName = must<HTMLElement>(root, "#workspace-name");
     this.workspaceMeta = must<HTMLElement>(root, "#workspace-meta");
+    this.workspaceCwd = must<HTMLButtonElement>(root, "#workspace-cwd");
+    this.workspaceCwdText = must<HTMLElement>(root, "#workspace-cwd-text");
     this.startAllBtn = must<HTMLButtonElement>(root, "#start-all");
     this.stopAllBtn = must<HTMLButtonElement>(root, "#stop-all");
+    this.editWorkspaceTopBtn = must<HTMLButtonElement>(root, "#edit-workspace-top");
+    this.zenBtn = must<HTMLButtonElement>(root, "#zen-btn");
+    this.zenExitBtn = must<HTMLButtonElement>(root, "#zen-exit-btn");
     this.stage = must<HTMLElement>(root, "#stage");
     this.emptyState = must<HTMLElement>(root, "#empty-state");
     this.heroProject = must<HTMLElement>(root, "#hero-project");
+    this.heroThemeBar = must<HTMLElement>(root, "#hero-theme-bar");
     this.scrim = must<HTMLElement>(root, "#scrim");
 
     this.toaster = new Toaster(must<HTMLElement>(root, "#toasts"));
@@ -316,8 +420,15 @@ class HarnessApp {
     });
     this.workspaceList = new WorkspaceList(must<HTMLElement>(root, "#workspace-list"), {
       onOpen: (workspace) => this.openWorkspace(workspace.id),
+      onEdit: (workspace) => this.openEditWorkspace(workspace),
       onDelete: (workspace) => void this.deleteWorkspace(workspace),
       onAdd: () => void this.openWorkspaceDialog(),
+      onAddFolder: () => void this.createWorkspaceFolder(),
+      onRenameFolder: (folder) => void this.renameWorkspaceFolder(folder),
+      onDeleteFolder: (folder) => void this.deleteWorkspaceFolder(folder),
+      onDropOnWorkspace: (sourceId, targetId) => void this.handleDropOnWorkspace(sourceId, targetId),
+      onDropOnFolder: (sourceId, folderId) => void this.handleDropOnFolder(sourceId, folderId),
+      onDropToRoot: (sourceId) => void this.handleDropToRoot(sourceId),
     });
 
     this.agentDialog = new FormDialog({
@@ -366,18 +477,40 @@ class HarnessApp {
       fields: [],
     });
     this.workspaceDialog = new WorkspaceDialog();
+    this.workspaceEditDialog = new WorkspaceEditDialog();
+    this.paneAgentDialog = new PaneAgentDialog();
+    this.paneAgentDialog.onSelect(async (workspace, paneIndex, agentId) => {
+      await this.changePaneAgent(workspace, paneIndex, agentId);
+    });
+    this.paneAgentDialog.onEditWorkspace((workspace) => {
+      this.openEditWorkspace(workspace);
+    });
+    this.settingsDialog = new SettingsDialog(this.prefs, {
+      onPrefsChange: (next) => this.updatePreferences(next),
+      onCwdModeChange: (globalCwd) => this.setCwdMode(globalCwd),
+      onResetLayouts: () => this.resetAllGridSplits(),
+    });
+    this.commandPalette = new CommandPalette();
     this.helpDialog = buildHelpDialog();
     document.body.append(
       this.agentDialog.element,
       this.cwdDialog.element,
       this.confirmDialog.element,
       this.workspaceDialog.dialog,
+      this.workspaceEditDialog.dialog,
+      this.paneAgentDialog.dialog,
+      this.settingsDialog.dialog,
+      this.commandPalette.dialog,
       this.helpDialog,
     );
 
     this.projectSwitch.hidden = !native;
     this.brandTag.textContent = native ? "desktop" : "local";
+    this.renderHeroThemes();
+    this.syncZenUI();
     this.bindEvents();
+    this.bindSidebar();
+    this.renderSidebar();
     this.agentDialog.onSubmit((values) => this.saveAgent(values));
     this.cwdDialog.onSubmit(async (values) => {
       if (!values.cwd) {
@@ -388,6 +521,10 @@ class HarnessApp {
     });
     this.confirmDialog.onSubmit(async () => true);
     this.workspaceDialog.onSubmit(async (config) => this.saveWorkspace(config));
+    this.workspaceEditDialog.onSubmit(async (workspace, config) =>
+      this.saveEditedWorkspace(workspace, config),
+    );
+    must<HTMLButtonElement>(root, "#new-workspace-folder").addEventListener("click", () => void this.createWorkspaceFolder());
 
     this.store.subscribe((state) => this.render(state));
     this.render(this.store.get());
@@ -396,6 +533,20 @@ class HarnessApp {
       cycle: (delta) => this.cycleWorkspace(delta),
       jump: (index) => this.jumpWorkspace(index),
       help: () => this.openHelp(),
+      palette: () => this.openCommandPalette(),
+      settings: () => this.openSettings(),
+      zen: () => this.toggleZenMode(),
+    });
+
+    document.addEventListener("click", (event) => {
+      const target = event.target as HTMLElement | null;
+      const anchor = target?.closest<HTMLAnchorElement>("a[href]");
+      if (!anchor) return;
+      const href = anchor.getAttribute("href") || "";
+      if (/^https?:\/\//i.test(href)) {
+        event.preventDefault();
+        void openExternalUrl(href);
+      }
     });
   }
 
@@ -413,12 +564,14 @@ class HarnessApp {
     let settings: Settings;
     let allAgents: Agent[];
     let workspaces: Workspace[];
+    let folders: WorkspaceFolder[];
     let sessions: Session[];
     try {
-      [settings, allAgents, workspaces, sessions] = await Promise.all([
+      [settings, allAgents, workspaces, folders, sessions] = await Promise.all([
         api.settings(),
         api.agents(),
         api.workspaces(),
+        api.workspaceFolders(),
         api.sessions().catch((err: unknown) => {
           this.toaster.show(`Could not restore sessions: ${messageOf(err)}`, "error");
           return [] as Session[];
@@ -430,6 +583,13 @@ class HarnessApp {
       return;
     }
 
+    workspaces = workspaces.map((workspace) => ({
+      ...workspace,
+      pane_cwds: workspace.pane_cwds ?? [],
+      icon: workspace.icon || "▦",
+      folder_id: workspace.folder_id || "",
+    }));
+    this.workspaceFolders = folders;
     this.syncSessions(sessions);
     const agents = this.visibleAgents(allAgents);
     const savedAgent = readStorage(LS_AGENT);
@@ -472,6 +632,12 @@ class HarnessApp {
     ]) {
       button.addEventListener("click", () => this.openAddAgent());
     }
+    for (const btn of this.root.querySelectorAll<HTMLButtonElement>(".template-pill")) {
+      btn.addEventListener("click", () => {
+        const slots = Number(btn.dataset.slots || 4);
+        this.openWorkspaceDialog(slots);
+      });
+    }
     this.startAllBtn.addEventListener("click", () => {
       const workspace = this.activeWorkspace();
       if (workspace) void this.startWorkspace(workspace);
@@ -480,8 +646,30 @@ class HarnessApp {
       const workspace = this.activeWorkspace();
       if (workspace) this.stopWorkspace(workspace);
     });
-    this.modeProject.addEventListener("click", () => void this.setCwdMode(true));
-    this.modeCustom.addEventListener("click", () => void this.setCwdMode(false));
+    this.editWorkspaceTopBtn.addEventListener("click", () => {
+      const workspace = this.activeWorkspace();
+      if (workspace) this.openEditWorkspace(workspace);
+    });
+    this.workspaceMeta.addEventListener("click", () => {
+      const workspace = this.activeWorkspace();
+      if (workspace) this.openEditWorkspace(workspace);
+    });
+    for (const btn of [
+      must<HTMLButtonElement>(this.root, "#settings-btn"),
+      must<HTMLButtonElement>(this.root, "#foot-settings"),
+      must<HTMLButtonElement>(this.root, "#hero-settings"),
+      must<HTMLButtonElement>(this.root, "#mobile-settings"),
+    ]) {
+      btn.addEventListener("click", () => this.openSettings());
+    }
+    for (const btn of [
+      must<HTMLButtonElement>(this.root, "#palette-btn"),
+      must<HTMLButtonElement>(this.root, "#foot-palette"),
+    ]) {
+      btn.addEventListener("click", () => this.openCommandPalette());
+    }
+    this.zenBtn.addEventListener("click", () => this.toggleZenMode());
+    this.zenExitBtn.addEventListener("click", () => this.toggleZenMode());
     this.projectChip.addEventListener("click", () => void this.copyProjectPath());
     must<HTMLButtonElement>(this.root, "#shortcuts-btn").addEventListener("click", () =>
       this.openHelp(),
@@ -491,12 +679,232 @@ class HarnessApp {
     this.projectSwitch.addEventListener("click", () => {
       void native?.openProject();
     });
+    this.workspaceCwd.addEventListener("click", () => {
+      const workspace = this.activeWorkspace();
+      if (workspace) void this.editWorkspaceCwd(workspace);
+    });
+  }
+
+  private bindSidebar(): void {
+    this.sidebarToggle.addEventListener("click", () => this.toggleSidebar());
+    this.sidebarResizer.addEventListener("pointerdown", (event) =>
+      this.startSidebarDrag(event),
+    );
+    this.sidebarResizer.addEventListener("pointermove", (event) =>
+      this.moveSidebarDrag(event),
+    );
+    this.sidebarResizer.addEventListener("pointerup", (event) =>
+      this.endSidebarDrag(event),
+    );
+    this.sidebarResizer.addEventListener("pointercancel", (event) =>
+      this.endSidebarDrag(event),
+    );
+    this.sidebarResizer.addEventListener("dblclick", () => this.toggleSidebar());
+    this.sidebarResizer.addEventListener("keydown", (event) =>
+      this.resizeSidebarWithKeyboard(event),
+    );
+    this.sidebar.addEventListener("pointerover", (event) => {
+      const target = this.railTipTargetFor(event);
+      if (target) this.showRailTip(target);
+    });
+    this.sidebar.addEventListener("pointerout", (event) => {
+      const target = this.railTipTargetFor(event);
+      if (!target) return;
+      const related = event.relatedTarget;
+      if (related instanceof Node && target.contains(related)) return;
+      this.hideRailTip();
+    });
+    this.sidebar.addEventListener("focusin", (event) => {
+      const target = this.railTipTargetFor(event);
+      if (target) this.showRailTip(target);
+    });
+    this.sidebar.addEventListener("focusout", (event) => {
+      const target = this.railTipTargetFor(event);
+      if (!target) return;
+      const related = event.relatedTarget;
+      if (related instanceof Node && target.contains(related)) return;
+      this.hideRailTip();
+    });
+    this.sidebar.addEventListener("scroll", () => this.hideRailTip(), true);
+    window.addEventListener("blur", () => this.hideRailTip());
+    this.mobileSidebar.addEventListener("change", () => {
+      this.hideRailTip();
+      this.renderSidebar();
+    });
+  }
+
+  private renderSidebar(): void {
+    const width = this.mobileSidebar.matches
+      ? this.sidebarExpandedWidth
+      : this.sidebarCollapsed
+        ? SIDEBAR_RAIL
+        : this.sidebarExpandedWidth;
+    this.applySidebarWidth(width);
+  }
+
+  private applySidebarWidth(width: number): void {
+    const clamped = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_RAIL, Math.round(width)));
+    const rail = !this.mobileSidebar.matches && clamped < SIDEBAR_EXPANDED_MIN;
+    this.sidebarWidth = clamped;
+    document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+    this.sidebar.classList.toggle("is-collapsed", rail);
+    this.sidebarResizer.setAttribute("aria-valuenow", String(clamped));
+    const label = rail ? "Expand sidebar" : "Collapse sidebar";
+    this.sidebarToggle.innerHTML = rail ? icons.chevronRight : icons.chevronLeft;
+    this.sidebarToggle.title = label;
+    this.sidebarToggle.setAttribute("aria-label", label);
+    this.sidebarToggle.setAttribute("aria-expanded", String(!rail));
+    this.sidebarToggle.dataset.railLabel = label;
+    if (!rail) this.hideRailTip();
+  }
+
+  private toggleSidebar(): void {
+    this.hideRailTip();
+    if (this.mobileSidebar.matches) {
+      document.body.classList.toggle("nav-open");
+      return;
+    }
+    this.sidebarCollapsed = !this.sidebarCollapsed;
+    writeStorage(LS_SIDEBAR_COLLAPSED, this.sidebarCollapsed ? "1" : "0");
+    this.renderSidebar();
+  }
+
+  private commitSidebarWidth(): void {
+    if (this.sidebarWidth < SIDEBAR_EXPANDED_MIN) {
+      this.sidebarCollapsed = true;
+      writeStorage(LS_SIDEBAR_COLLAPSED, "1");
+    } else {
+      this.sidebarCollapsed = false;
+      this.sidebarExpandedWidth = Math.min(
+        SIDEBAR_MAX,
+        Math.max(SIDEBAR_EXPANDED_MIN, Math.round(this.sidebarWidth)),
+      );
+      writeStorage(LS_SIDEBAR_COLLAPSED, "0");
+      writeStorage(LS_SIDEBAR_WIDTH, String(this.sidebarExpandedWidth));
+    }
+    this.renderSidebar();
+    this.hideRailTip();
+  }
+
+  private startSidebarDrag(event: PointerEvent): void {
+    if (event.button !== 0 || this.mobileSidebar.matches) return;
+    event.preventDefault();
+    this.sidebarDragging = true;
+    this.sidebarDragStartX = event.clientX;
+    this.sidebarDragStartWidth = this.sidebarWidth;
+    this.sidebarResizer.setPointerCapture(event.pointerId);
+    document.body.classList.add("sidebar-resizing");
+    this.hideRailTip();
+  }
+
+  private moveSidebarDrag(event: PointerEvent): void {
+    if (!this.sidebarDragging) return;
+    event.preventDefault();
+    this.applySidebarWidth(
+      this.sidebarDragStartWidth + (event.clientX - this.sidebarDragStartX),
+    );
+  }
+
+  private endSidebarDrag(event: PointerEvent): void {
+    if (!this.sidebarDragging) return;
+    this.sidebarDragging = false;
+    document.body.classList.remove("sidebar-resizing");
+    if (this.sidebarResizer.hasPointerCapture(event.pointerId)) {
+      this.sidebarResizer.releasePointerCapture(event.pointerId);
+    }
+    this.commitSidebarWidth();
+  }
+
+  private resizeSidebarWithKeyboard(event: KeyboardEvent): void {
+    if (this.mobileSidebar.matches) return;
+    const step = event.shiftKey ? 32 : 16;
+    if (event.key === "Home") {
+      event.preventDefault();
+      this.sidebarCollapsed = true;
+      writeStorage(LS_SIDEBAR_COLLAPSED, "1");
+      this.renderSidebar();
+      return;
+    }
+    if (event.key === "End") {
+      event.preventDefault();
+      this.sidebarCollapsed = false;
+      this.sidebarExpandedWidth = SIDEBAR_MAX;
+      writeStorage(LS_SIDEBAR_COLLAPSED, "0");
+      writeStorage(LS_SIDEBAR_WIDTH, String(SIDEBAR_MAX));
+      this.renderSidebar();
+      return;
+    }
+    if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      if (this.sidebarCollapsed) return;
+      const next = this.sidebarWidth - step;
+      if (next < SIDEBAR_EXPANDED_MIN) {
+        this.sidebarCollapsed = true;
+        writeStorage(LS_SIDEBAR_COLLAPSED, "1");
+      } else {
+        this.sidebarExpandedWidth = Math.max(SIDEBAR_EXPANDED_MIN, next);
+        writeStorage(LS_SIDEBAR_WIDTH, String(this.sidebarExpandedWidth));
+      }
+      this.renderSidebar();
+      return;
+    }
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      if (this.sidebarCollapsed) {
+        this.sidebarCollapsed = false;
+        writeStorage(LS_SIDEBAR_COLLAPSED, "0");
+      } else {
+        this.sidebarExpandedWidth = Math.min(SIDEBAR_MAX, this.sidebarWidth + step);
+        writeStorage(LS_SIDEBAR_WIDTH, String(this.sidebarExpandedWidth));
+      }
+      this.renderSidebar();
+    }
+  }
+
+  private railTipTargetFor(event: Event): HTMLElement | null {
+    if (!this.sidebar.classList.contains("is-collapsed")) return null;
+    const target =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>("[data-rail-label]")
+        : null;
+    return target && this.sidebar.contains(target) ? target : null;
+  }
+
+  private showRailTip(target: HTMLElement): void {
+    const label = target.dataset.railLabel?.trim();
+    if (!label) {
+      this.hideRailTip();
+      return;
+    }
+    if (this.railTipTarget === target && !this.railTip.hidden) return;
+    this.railTipTarget = target;
+    this.railTip.textContent = label;
+    this.railTip.hidden = false;
+    this.railTip.classList.add("is-visible");
+    const rect = target.getBoundingClientRect();
+    const height = this.railTip.offsetHeight;
+    const top = Math.min(
+      Math.max(rect.top + rect.height / 2, height / 2 + 8),
+      window.innerHeight - height / 2 - 8,
+    );
+    this.railTip.style.left = `${Math.round(rect.right + 10)}px`;
+    this.railTip.style.top = `${Math.round(top)}px`;
+  }
+
+  private hideRailTip(): void {
+    if (!this.railTipTarget && this.railTip.hidden) return;
+    this.railTipTarget = null;
+    this.railTip.classList.remove("is-visible");
+    this.railTip.hidden = true;
   }
 
   private render(state: State): void {
     const path = state.settings.project_path;
     this.projectPath.textContent = path ? shortenPath(path, 36) : "Loading project…";
     this.projectPath.parentElement?.setAttribute("title", path || "Project path");
+    this.projectChip.dataset.railLabel = path
+      ? `Project: ${shortenPath(path, 44)}`
+      : "Project";
     this.footProject.textContent = path ? basename(path) : "";
     this.heroProject.textContent = path ? basename(path) : "this project";
 
@@ -510,12 +918,10 @@ class HarnessApp {
       state.workspaces,
       state.activeWorkspaceId,
       this.runningCounts(state.workspaces),
+      this.workspaceFolders,
+      this.busyWorkspaceIds(),
     );
-
-    this.modeProject.classList.toggle("is-active", state.settings.global_cwd);
-    this.modeCustom.classList.toggle("is-active", !state.settings.global_cwd);
-    this.modeProject.setAttribute("aria-pressed", String(state.settings.global_cwd));
-    this.modeCustom.setAttribute("aria-pressed", String(!state.settings.global_cwd));
+    this.settingsDialog.syncExternal(this.prefs, state.settings.global_cwd);
 
     const active = state.workspaces.find((workspace) => workspace.id === state.activeWorkspaceId);
     const hasWorkspace = Boolean(active);
@@ -538,8 +944,21 @@ class HarnessApp {
     const count = this.runningCounts(state.workspaces).get(workspace.id) ?? 0;
     const runtime = this.workspaceViews.get(workspace.id);
     const busy = runtime?.starting ?? false;
+    const avatarKey = `${workspace.id}:${workspace.name}:${workspace.icon}:${workspace.logo_path}`;
+    if (this.workspaceAvatar.dataset.key !== avatarKey) {
+      this.workspaceAvatar.dataset.key = avatarKey;
+      fillWorkspaceAvatar(this.workspaceAvatar, workspace);
+    }
     this.workspaceName.textContent = workspace.name;
-    this.workspaceMeta.textContent = `${layoutShort(workspace.slots)} · ${count}/${workspace.slots} running`;
+    this.workspaceMeta.textContent = `${layoutShort(workspace.slots)} · ${count}/${workspace.slots} live`;
+    this.workspaceCwdText.textContent = workspace.cwd
+      ? shortenPath(workspace.cwd, 34)
+      : "Set folder";
+    this.workspaceCwd.title = `${workspace.cwd || "No workspace folder"}\nClick to edit workspace and agent folders`;
+    this.workspaceCwd.classList.toggle(
+      "has-overrides",
+      (workspace.pane_cwds ?? []).some(Boolean),
+    );
     this.startAllBtn.disabled = busy || count === workspace.slots;
     this.stopAllBtn.disabled = busy || count === 0;
   }
@@ -550,10 +969,29 @@ class HarnessApp {
       state.workspaces,
       state.activeWorkspaceId,
       this.runningCounts(state.workspaces),
+      this.workspaceFolders,
+      this.busyWorkspaceIds(),
     );
     if (state.workspaces.some((workspace) => workspace.id === state.activeWorkspaceId)) {
       this.renderWorkspaceBar(state);
     }
+  }
+
+  private busyWorkspaceIds(): Set<string> {
+    const set = new Set<string>();
+    for (const workspaceId of this.busySessions.values()) {
+      set.add(workspaceId);
+    }
+    return set;
+  }
+
+  private handlePaneActivity(workspaceId: string, sessionId: string, busy: boolean): void {
+    if (busy) {
+      this.busySessions.set(sessionId, workspaceId);
+    } else {
+      this.busySessions.delete(sessionId);
+    }
+    this.refreshWorkspaceChrome();
   }
 
   private runningCounts(workspaces: Workspace[]): Map<string, number> {
@@ -669,6 +1107,7 @@ class HarnessApp {
 
     this.render(this.store.get());
     this.refreshWorkspaceChrome();
+    for (const pane of runtime.panes) pane.terminal?.refresh();
     requestAnimationFrame(() => {
       for (const pane of runtime.panes) pane.terminal?.show(false);
       runtime.panes.find((pane) => pane.terminal)?.terminal?.show(true);
@@ -707,12 +1146,18 @@ class HarnessApp {
       });
     }
     this.stage.append(grid);
+    const colsCount = workspace.slots <= 1 ? 1 : workspace.slots <= 4 ? 2 : workspace.slots === 6 ? 3 : 4;
+    const rowsCount = workspace.slots <= 2 ? 1 : 2;
     const runtime: WorkspaceRuntime = {
       workspace,
       grid,
       panes,
       starting: false,
+      maximizedPane: null,
+      colWeights: Array.from({ length: colsCount }, () => 1),
+      rowWeights: Array.from({ length: rowsCount }, () => 1),
     };
+    this.setupGridSplitters(runtime);
     this.workspaceViews.set(workspace.id, runtime);
     for (let index = 0; index < panes.length; index += 1) {
       const restored = this.sessionsByWorkspace.get(workspace.id)?.get(index);
@@ -720,6 +1165,169 @@ class HarnessApp {
       else this.renderPanePlaceholder(runtime, index);
     }
     return runtime;
+  }
+
+  private setupGridSplitters(runtime: WorkspaceRuntime): void {
+    const updateTracks = () => {
+      runtime.grid.style.setProperty(
+        "--grid-cols",
+        runtime.colWeights.map((w) => `${w.toFixed(4)}fr`).join(" "),
+      );
+      runtime.grid.style.setProperty(
+        "--grid-rows",
+        runtime.rowWeights.map((w) => `${w.toFixed(4)}fr`).join(" "),
+      );
+      const totalCol = runtime.colWeights.reduce((a, b) => a + b, 0);
+      let accCol = 0;
+      for (let i = 0; i < runtime.colWeights.length - 1; i += 1) {
+        accCol += runtime.colWeights[i];
+        const gutter = runtime.grid.querySelector<HTMLElement>(`.grid-gutter--col[data-split="${i}"]`);
+        if (gutter) gutter.style.left = `${(accCol / totalCol) * 100}%`;
+      }
+      const totalRow = runtime.rowWeights.reduce((a, b) => a + b, 0);
+      let accRow = 0;
+      for (let i = 0; i < runtime.rowWeights.length - 1; i += 1) {
+        accRow += runtime.rowWeights[i];
+        const gutter = runtime.grid.querySelector<HTMLElement>(`.grid-gutter--row[data-split="${i}"]`);
+        if (gutter) gutter.style.top = `${(accRow / totalRow) * 100}%`;
+      }
+    };
+
+    for (let i = 0; i < runtime.colWeights.length - 1; i += 1) {
+      const gutter = el("div", {
+        class: "grid-gutter grid-gutter--col",
+        attrs: { "data-split": String(i), title: "Drag to resize columns (double-click to reset)" },
+      });
+      gutter.addEventListener("dblclick", () => {
+        runtime.colWeights.fill(1);
+        updateTracks();
+      });
+      gutter.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        const startX = event.clientX;
+        const gridW = Math.max(200, runtime.grid.clientWidth);
+        const total = runtime.colWeights.reduce((a, b) => a + b, 0);
+        const wLeft = runtime.colWeights[i];
+        const wRight = runtime.colWeights[i + 1];
+        const pairSum = wLeft + wRight;
+        gutter.setPointerCapture(event.pointerId);
+        gutter.classList.add("is-dragging");
+        document.body.classList.add("pane-resizing");
+
+        const onMove = (ev: PointerEvent) => {
+          const deltaFrac = ((ev.clientX - startX) / gridW) * total;
+          const minW = Math.max(0.25, pairSum * 0.18);
+          const nextLeft = Math.min(pairSum - minW, Math.max(minW, wLeft + deltaFrac));
+          runtime.colWeights[i] = nextLeft;
+          runtime.colWeights[i + 1] = pairSum - nextLeft;
+          updateTracks();
+        };
+        const onUp = () => {
+          gutter.classList.remove("is-dragging");
+          document.body.classList.remove("pane-resizing");
+          gutter.removeEventListener("pointermove", onMove);
+          gutter.removeEventListener("pointerup", onUp);
+          gutter.removeEventListener("pointercancel", onUp);
+        };
+        gutter.addEventListener("pointermove", onMove);
+        gutter.addEventListener("pointerup", onUp);
+        gutter.addEventListener("pointercancel", onUp);
+      });
+      runtime.grid.append(gutter);
+    }
+
+    for (let i = 0; i < runtime.rowWeights.length - 1; i += 1) {
+      const gutter = el("div", {
+        class: "grid-gutter grid-gutter--row",
+        attrs: { "data-split": String(i), title: "Drag to resize rows (double-click to reset)" },
+      });
+      gutter.addEventListener("dblclick", () => {
+        runtime.rowWeights.fill(1);
+        updateTracks();
+      });
+      gutter.addEventListener("pointerdown", (event) => {
+        event.preventDefault();
+        const startY = event.clientY;
+        const gridH = Math.max(200, runtime.grid.clientHeight);
+        const total = runtime.rowWeights.reduce((a, b) => a + b, 0);
+        const wTop = runtime.rowWeights[i];
+        const wBot = runtime.rowWeights[i + 1];
+        const pairSum = wTop + wBot;
+        gutter.setPointerCapture(event.pointerId);
+        gutter.classList.add("is-dragging");
+        document.body.classList.add("pane-resizing");
+
+        const onMove = (ev: PointerEvent) => {
+          const deltaFrac = ((ev.clientY - startY) / gridH) * total;
+          const minW = Math.max(0.25, pairSum * 0.18);
+          const nextTop = Math.min(pairSum - minW, Math.max(minW, wTop + deltaFrac));
+          runtime.rowWeights[i] = nextTop;
+          runtime.rowWeights[i + 1] = pairSum - nextTop;
+          updateTracks();
+        };
+        const onUp = () => {
+          gutter.classList.remove("is-dragging");
+          document.body.classList.remove("pane-resizing");
+          gutter.removeEventListener("pointermove", onMove);
+          gutter.removeEventListener("pointerup", onUp);
+          gutter.removeEventListener("pointercancel", onUp);
+        };
+        gutter.addEventListener("pointermove", onMove);
+        gutter.addEventListener("pointerup", onUp);
+        gutter.addEventListener("pointercancel", onUp);
+      });
+      runtime.grid.append(gutter);
+    }
+
+    updateTracks();
+  }
+
+  private resetAllGridSplits(): void {
+    for (const runtime of this.workspaceViews.values()) {
+      runtime.colWeights.fill(1);
+      runtime.rowWeights.fill(1);
+      runtime.grid.style.setProperty(
+        "--grid-cols",
+        runtime.colWeights.map(() => "1fr").join(" "),
+      );
+      runtime.grid.style.setProperty(
+        "--grid-rows",
+        runtime.rowWeights.map(() => "1fr").join(" "),
+      );
+      const totalCol = runtime.colWeights.length;
+      for (let i = 0; i < totalCol - 1; i += 1) {
+        const gutter = runtime.grid.querySelector<HTMLElement>(`.grid-gutter--col[data-split="${i}"]`);
+        if (gutter) gutter.style.left = `${((i + 1) / totalCol) * 100}%`;
+      }
+      const totalRow = runtime.rowWeights.length;
+      for (let i = 0; i < totalRow - 1; i += 1) {
+        const gutter = runtime.grid.querySelector<HTMLElement>(`.grid-gutter--row[data-split="${i}"]`);
+        if (gutter) gutter.style.top = `${((i + 1) / totalRow) * 100}%`;
+      }
+      for (const pane of runtime.panes) pane.terminal?.refresh();
+    }
+    this.toaster.show("Pane splits reset to equal", "info");
+  }
+
+  private toggleMaximizePane(runtime: WorkspaceRuntime, index: number): void {
+    runtime.maximizedPane = runtime.maximizedPane === index ? null : index;
+    const hasMax = runtime.maximizedPane !== null;
+    runtime.grid.classList.toggle("has-maximized", hasMax);
+    for (let i = 0; i < runtime.panes.length; i += 1) {
+      const pane = runtime.panes[i];
+      const isMax = i === runtime.maximizedPane;
+      pane.container.classList.toggle("is-maximized", isMax);
+      pane.terminal?.setMaximized(isMax);
+      const maxBtn = pane.container.querySelector<HTMLButtonElement>('[data-act="pane-max"]');
+      if (maxBtn) {
+        maxBtn.innerHTML = isMax ? icons.minimize : icons.maximize;
+        maxBtn.title = isMax ? "Restore pane grid" : "Maximize pane";
+        maxBtn.classList.toggle("is-active", isMax);
+      }
+    }
+    requestAnimationFrame(() => {
+      for (const pane of runtime.panes) pane.terminal?.refresh();
+    });
   }
 
   private mountPaneSession(
@@ -742,7 +1350,11 @@ class HarnessApp {
         this.handlePanePhase(runtime, index, sessionId, phase, note),
       onRestart: () => void this.restartPane(runtime, index),
       onToast: (message, kind) => this.toaster.show(message, kind),
+      onToggleMaximize: () => this.toggleMaximizePane(runtime, index),
+      onActivity: (sessionId, busy) => this.handlePaneActivity(runtime.workspace.id, sessionId, busy),
+      fontSize: this.prefs.terminalFontSize,
     });
+    view.setMaximized(runtime.maximizedPane === index);
     pane.terminal = view;
     pane.container.append(view.view);
     this.rememberPaneSession(runtime.workspace.id, index, tab);
@@ -761,6 +1373,9 @@ class HarnessApp {
     const pane = runtime.panes[index];
     if (!pane || !pane.session || pane.session.session_id !== sessionId) return;
     pane.session = { ...pane.session, phase, note };
+    if (phase === "ended" || phase === "lost") {
+      this.busySessions.delete(sessionId);
+    }
     this.rememberPaneSession(runtime.workspace.id, index, pane.session);
     this.refreshWorkspaceChrome();
   }
@@ -785,6 +1400,19 @@ class HarnessApp {
       .get()
       .agents.find((item) => item.id === workspace.panes[index]);
 
+    const isMax = runtime.maximizedPane === index;
+    const maxBtn = el("button", {
+      class: `icon-btn pane-max-btn ${isMax ? "is-active" : ""}`,
+      html: isMax ? icons.minimize : icons.maximize,
+      attrs: {
+        type: "button",
+        "data-act": "pane-max",
+        title: isMax ? "Restore pane grid" : "Maximize pane",
+        "aria-label": isMax ? "Restore pane grid" : "Maximize pane",
+      },
+    });
+    maxBtn.addEventListener("click", () => this.toggleMaximizePane(runtime, index));
+
     const head = el("div", {
       class: "pane-placeholder-head",
       children: [
@@ -794,23 +1422,42 @@ class HarnessApp {
           class: "pane-placeholder-state",
           text: error ? "Failed" : agent ? "Idle" : "Missing",
         }),
+        maxBtn,
       ],
+    });
+    head.addEventListener("dblclick", (event) => {
+      if ((event.target as HTMLElement | null)?.closest("button")) return;
+      this.toggleMaximizePane(runtime, index);
     });
 
     const body = el("div", { class: "pane-placeholder-body" });
     if (!agent) {
       body.append(
         el("p", {
-          text: "This agent no longer exists. Delete this workspace and create a new one.",
+          text: "This agent no longer exists. Choose another agent for this pane or configure workspace.",
         }),
       );
+      const reassign = el("button", {
+        class: "btn btn-primary btn-sm",
+        text: "Change agent",
+        attrs: { type: "button" },
+      });
+      reassign.addEventListener("click", () => {
+        const state = this.store.get();
+        this.paneAgentDialog.open(runtime.workspace, index, this.visibleAgents(state.agents));
+      });
       const remove = el("button", {
         class: "btn btn-ghost btn-sm",
         text: "Delete workspace",
         attrs: { type: "button" },
       });
       remove.addEventListener("click", () => void this.deleteWorkspace(workspace));
-      body.append(remove);
+      body.append(
+        el("div", {
+          class: "pane-placeholder-actions",
+          children: [reassign, remove],
+        }),
+      );
     } else {
       body.append(
         el("p", {
@@ -824,9 +1471,23 @@ class HarnessApp {
         attrs: { type: "button", disabled: pane.starting },
       });
       start.addEventListener("click", () => {
-        void this.startPane(workspace, index, runtime);
+        void this.startPane(runtime.workspace, index, runtime);
       });
-      body.append(start);
+      const changeAgent = el("button", {
+        class: "btn btn-ghost btn-sm",
+        text: "Change agent",
+        attrs: { type: "button", title: "Change agent for this pane" },
+      });
+      changeAgent.addEventListener("click", () => {
+        const state = this.store.get();
+        this.paneAgentDialog.open(runtime.workspace, index, this.visibleAgents(state.agents));
+      });
+      body.append(
+        el("div", {
+          class: "pane-placeholder-actions",
+          children: [start, changeAgent],
+        }),
+      );
       if (pane.starting) body.append(el("p", { class: "pane-hint", text: "Starting…" }));
     }
 
@@ -994,7 +1655,7 @@ class HarnessApp {
     this.toaster.show(`Deleted "${workspace.name}"`, "success");
   }
 
-  private async openWorkspaceDialog(): Promise<void> {
+  private openWorkspaceDialog(initialSlots = 4): void {
     const state = this.store.get();
     const agents = this.visibleAgents(state.agents);
     if (!agents.length) {
@@ -1002,32 +1663,248 @@ class HarnessApp {
       this.openAddAgent();
       return;
     }
-    let cwd = state.settings.project_path;
-    if (!state.settings.global_cwd) {
-      const picked = await this.pickCwd();
-      if (!picked) return;
-      cwd = picked;
-    }
-    this.pendingWorkspaceCwd = cwd;
-    this.workspaceDialog.open(agents, `Workspace ${state.workspaces.length + 1}`);
+    const active = this.activeWorkspace();
+    const defaultCwd = state.settings.global_cwd
+      ? state.settings.project_path
+      : active?.cwd || this.recentCwds[0] || state.settings.project_path;
+    this.workspaceDialog.open(
+      agents,
+      `Workspace ${state.workspaces.length + 1}`,
+      defaultCwd,
+      (current) => this.pickCwd(current),
+      initialSlots,
+    );
   }
 
-  private async saveWorkspace(config: {
-    name: string;
-    slots: number;
-    panes: string[];
-  }): Promise<boolean> {
+  private async createWorkspaceFolder(): Promise<void> {
+    const name = window.prompt("Name this workspace folder")?.trim();
+    if (!name) return;
+    try {
+      const folder = await api.createWorkspaceFolder(name);
+      this.workspaceFolders = [...this.workspaceFolders, folder];
+      this.refreshWorkspaceChrome();
+      this.toaster.show(`Folder "${folder.name}" created`, "success");
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+    }
+  }
+
+  private async renameWorkspaceFolder(folder: WorkspaceFolder): Promise<void> {
+    const name = window.prompt("Rename workspace folder", folder.name)?.trim();
+    if (!name || name === folder.name) return;
+    try {
+      const updated = await api.updateWorkspaceFolder(folder.id, { name });
+      this.workspaceFolders = this.workspaceFolders.map((item) =>
+        item.id === folder.id ? updated : item,
+      );
+      this.refreshWorkspaceChrome();
+      this.toaster.show(`Folder renamed to "${updated.name}"`, "success");
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+    }
+  }
+
+  private async deleteWorkspaceFolder(folder: WorkspaceFolder): Promise<void> {
+    if (
+      !window.confirm(
+        `Ungroup folder "${folder.name}"? Its workspaces will stay in the sidebar.`,
+      )
+    ) {
+      return;
+    }
+    try {
+      await api.deleteWorkspaceFolder(folder.id);
+      this.workspaceFolders = this.workspaceFolders.filter((item) => item.id !== folder.id);
+      const state = this.store.get();
+      const workspaces = state.workspaces.map((workspace) =>
+        workspace.folder_id === folder.id ? { ...workspace, folder_id: "" } : workspace,
+      );
+      this.store.set({ workspaces });
+      this.toaster.show(`Folder "${folder.name}" ungrouped`, "info");
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+    }
+  }
+
+  private openEditWorkspace(workspace: Workspace): void {
+    const state = this.store.get();
+    this.workspaceEditDialog.open(workspace, this.visibleAgents(state.agents));
+  }
+
+  private async saveEditedWorkspace(
+    workspace: Workspace,
+    config: WorkspaceEditConfig,
+  ): Promise<boolean> {
+    try {
+      const updated = await api.updateWorkspace(workspace.id, {
+        name: config.name,
+        icon: config.icon,
+        logo_path: config.logo_path,
+        slots: config.slots,
+        panes: config.panes,
+        pane_cwds: config.paneCwds,
+      });
+      const runtime = this.workspaceViews.get(updated.id);
+      const slotsChanged = workspace.slots !== updated.slots;
+      const panesChanged = JSON.stringify(workspace.panes) !== JSON.stringify(updated.panes);
+      if (runtime && (slotsChanged || panesChanged)) {
+        for (const pane of runtime.panes) pane.terminal?.dispose();
+        runtime.grid.remove();
+        this.workspaceViews.delete(updated.id);
+      }
+      const state = this.store.get();
+      this.store.set({
+        workspaces: state.workspaces.map((item) => (item.id === updated.id ? updated : item)),
+      });
+      if (state.activeWorkspaceId === updated.id) {
+        this.ensureWorkspaceRuntime(updated);
+        this.openWorkspace(updated.id);
+      }
+      this.toaster.show(`Workspace "${updated.name}" updated`, "success");
+      return true;
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+      return false;
+    }
+  }
+
+  private async changePaneAgent(
+    workspace: Workspace,
+    paneIndex: number,
+    newAgentId: string,
+  ): Promise<void> {
+    if (workspace.panes[paneIndex] === newAgentId) return;
+    const newPanes = [...workspace.panes];
+    newPanes[paneIndex] = newAgentId;
+    try {
+      const updated = await api.updateWorkspace(workspace.id, { panes: newPanes });
+      const runtime = this.workspaceViews.get(updated.id);
+      if (runtime) {
+        runtime.workspace = updated;
+        const pane = runtime.panes[paneIndex];
+        if (pane) {
+          pane.agentId = newAgentId;
+          this.renderPanePlaceholder(runtime, paneIndex);
+        }
+      }
+      const state = this.store.get();
+      this.store.set({
+        workspaces: state.workspaces.map((item) => (item.id === updated.id ? updated : item)),
+      });
+      const agent = state.agents.find((item) => item.id === newAgentId);
+      this.toaster.show(`Pane ${paneIndex + 1} changed to ${agent?.name ?? "agent"}`, "success");
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+    }
+  }
+
+  private async handleDropOnWorkspace(sourceId: string, targetId: string): Promise<void> {
+    const state = this.store.get();
+    const source = state.workspaces.find((w) => w.id === sourceId);
+    const target = state.workspaces.find((w) => w.id === targetId);
+    if (!source || !target || source.id === target.id) return;
+
+    try {
+      if (target.folder_id) {
+        const folder = this.workspaceFolders.find((f) => f.id === target.folder_id);
+        const updatedSource = await api.updateWorkspace(source.id, { folder_id: target.folder_id });
+        const workspaces = this.store.get().workspaces.map((w) =>
+          w.id === updatedSource.id ? updatedSource : w,
+        );
+        this.store.set({ workspaces });
+        this.toaster.show(
+          `Added "${source.name}" to folder "${folder?.name || "Folder"}"`,
+          "success",
+        );
+      } else {
+        const folderName = `${target.name} Group`;
+        const folder = await api.createWorkspaceFolder(folderName);
+        this.workspaceFolders = [...this.workspaceFolders, folder];
+        const [updatedTarget, updatedSource] = await Promise.all([
+          api.updateWorkspace(target.id, { folder_id: folder.id }),
+          api.updateWorkspace(source.id, { folder_id: folder.id }),
+        ]);
+        const updatedMap = new Map([
+          [updatedTarget.id, updatedTarget],
+          [updatedSource.id, updatedSource],
+        ]);
+        const workspaces = this.store.get().workspaces.map((w) => updatedMap.get(w.id) ?? w);
+        this.store.set({ workspaces });
+        this.toaster.show(`Created folder "${folder.name}" with 2 workspaces`, "success");
+      }
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+    }
+  }
+
+  private async handleDropOnFolder(sourceId: string, folderId: string): Promise<void> {
+    const state = this.store.get();
+    const source = state.workspaces.find((w) => w.id === sourceId);
+    if (!source || source.folder_id === folderId) return;
+
+    try {
+      const folder = this.workspaceFolders.find((f) => f.id === folderId);
+      const updated = await api.updateWorkspace(source.id, { folder_id: folderId });
+      const workspaces = this.store.get().workspaces.map((w) => (w.id === updated.id ? updated : w));
+      this.store.set({ workspaces });
+      this.toaster.show(`Moved "${source.name}" to "${folder?.name || "Folder"}"`, "success");
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+    }
+  }
+
+  private async handleDropToRoot(sourceId: string): Promise<void> {
+    const state = this.store.get();
+    const source = state.workspaces.find((w) => w.id === sourceId);
+    if (!source || !source.folder_id) return;
+    const oldFolderId = source.folder_id;
+
+    try {
+      const updated = await api.updateWorkspace(source.id, { folder_id: "" });
+      const workspaces = this.store.get().workspaces.map((w) => (w.id === updated.id ? updated : w));
+
+      const remaining = workspaces.filter((w) => w.folder_id === oldFolderId);
+      if (!remaining.length) {
+        await api.deleteWorkspaceFolder(oldFolderId);
+        this.workspaceFolders = this.workspaceFolders.filter((f) => f.id !== oldFolderId);
+      }
+      this.store.set({ workspaces });
+      this.toaster.show(`Moved "${source.name}" out of folder`, "info");
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+    }
+  }
+
+  private async editWorkspaceCwd(workspace: Workspace): Promise<void> {
+    const picked = await this.pickCwd(workspace.cwd);
+    if (!picked || picked === workspace.cwd) return;
+    try {
+      const updated = await api.updateWorkspace(workspace.id, { cwd: picked });
+      const runtime = this.workspaceViews.get(updated.id);
+      if (runtime) runtime.workspace = updated;
+      const state = this.store.get();
+      this.store.set({
+        workspaces: state.workspaces.map((item) => (item.id === updated.id ? updated : item)),
+      });
+      this.toaster.show(`Folder updated to ${shortenPath(picked, 28)}`, "success");
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+    }
+  }
+
+  private async saveWorkspace(config: WorkspaceConfig): Promise<boolean> {
     const state = this.store.get();
     try {
       const workspace = await api.createWorkspace({
         name: config.name || `Workspace ${state.workspaces.length + 1}`,
         slots: config.slots,
-        cwd: this.pendingWorkspaceCwd || state.settings.project_path,
+        cwd: config.cwd,
         panes: config.panes,
+        pane_cwds: config.paneCwds,
+        icon: config.icon,
+        logo_path: config.logo_path,
       });
-      if (!state.settings.global_cwd && this.pendingWorkspaceCwd) {
-        this.rememberCwd(this.pendingWorkspaceCwd);
-      }
+      this.rememberCwd(config.cwd);
       const current = this.store.get();
       this.store.set({
         workspaces: [...current.workspaces, workspace],
@@ -1059,6 +1936,9 @@ class HarnessApp {
         slots: 1,
         cwd,
         panes: [agent.id],
+        pane_cwds: [""],
+        icon: "▦",
+        logo_path: "",
       });
       if (!state.settings.global_cwd) this.rememberCwd(cwd);
       const current = this.store.get();
@@ -1097,20 +1977,17 @@ class HarnessApp {
 
   private async setCwdMode(global: boolean): Promise<void> {
     if (global === this.store.get().settings.global_cwd) return;
-    this.modeProject.disabled = true;
-    this.modeCustom.disabled = true;
     try {
       const settings = await api.patchSettings(global);
       this.store.set({ settings });
       this.toaster.show(
-        global ? "Workspaces use this project" : "Choose a directory for each workspace",
+        global
+          ? "New workspaces default to this project"
+          : "New workspaces remember your last folder",
         "info",
       );
     } catch (err) {
       this.toaster.show(messageOf(err), "error");
-    } finally {
-      this.modeProject.disabled = false;
-      this.modeCustom.disabled = false;
     }
   }
 
@@ -1121,11 +1998,14 @@ class HarnessApp {
     this.toaster.show(ok ? "Project path copied" : "Could not copy path", ok ? "success" : "error");
   }
 
-  private async pickCwd(): Promise<string | null> {
-    if (native) return pickNativeFolder();
+  private async pickCwd(current?: string): Promise<string | null> {
+    if (native) return pickNativeFolder(current);
     this.cwdDialog.setDatalist("cwd", this.recentCwds);
     const result = await this.cwdDialog.ask({
-      cwd: this.recentCwds[0] ?? this.store.get().settings.project_path,
+      cwd:
+        current ||
+        this.recentCwds[0] ||
+        this.store.get().settings.project_path,
     });
     return result?.cwd?.trim() || null;
   }
@@ -1217,9 +2097,201 @@ class HarnessApp {
         : agents[0]?.id ?? null;
       this.store.set({ agents: allAgents, selectedAgentId: selected, booted: true });
       if (selected) writeStorage(LS_AGENT, selected);
+      const byId = new Map(allAgents.map((agent) => [agent.id, agent]));
+      for (const runtime of this.workspaceViews.values()) {
+        for (const pane of runtime.panes) {
+          pane.terminal?.updateAgent(byId.get(pane.agentId));
+        }
+      }
     } catch (err) {
       this.toaster.show(messageOf(err), "error");
     }
+  }
+
+  private openSettings(): void {
+    this.settingsDialog.open(this.prefs, this.store.get().settings.global_cwd);
+  }
+
+  private updatePreferences(next: UIPreferences): void {
+    this.prefs = { ...next };
+    savePreferences(this.prefs);
+    applyPreferences(this.prefs);
+    this.syncZenUI();
+    this.renderHeroThemes();
+    for (const runtime of this.workspaceViews.values()) {
+      for (const pane of runtime.panes) {
+        pane.terminal?.applyAppearance(this.prefs.terminalFontSize);
+      }
+    }
+  }
+
+  private toggleZenMode(): void {
+    this.updatePreferences({ ...this.prefs, zenMode: !this.prefs.zenMode });
+    this.settingsDialog.syncExternal(this.prefs, this.store.get().settings.global_cwd);
+  }
+
+  private syncZenUI(): void {
+    this.zenBtn.classList.toggle("is-active", this.prefs.zenMode);
+    this.zenBtn.setAttribute("aria-pressed", String(this.prefs.zenMode));
+    requestAnimationFrame(() => {
+      const active = this.activeWorkspace();
+      if (!active) return;
+      const runtime = this.workspaceViews.get(active.id);
+      if (runtime) {
+        for (const pane of runtime.panes) pane.terminal?.refresh();
+      }
+    });
+  }
+
+  private renderHeroThemes(): void {
+    this.heroThemeBar.replaceChildren();
+    for (const theme of THEMES) {
+      const swatches = theme.swatches
+        .slice(1)
+        .map((hex) => {
+          const dot = el("i");
+          dot.style.background = hex;
+          return dot;
+        });
+      const btn = el("button", {
+        class: `hero-theme-pill ${this.prefs.theme === theme.id ? "is-selected" : ""}`,
+        attrs: { type: "button", title: `${theme.name} — ${theme.tagline}` },
+        children: [...swatches, el("span", { text: theme.name })],
+      });
+      btn.addEventListener("click", () => {
+        this.updatePreferences({ ...this.prefs, theme: theme.id });
+      });
+      this.heroThemeBar.append(btn);
+    }
+  }
+
+  private openCommandPalette(): void {
+    const state = this.store.get();
+    const active = this.activeWorkspace();
+    const items: PaletteItem[] = [];
+
+    items.push({
+      id: "act:new-ws",
+      group: "Actions",
+      label: "New workspace",
+      shortcut: shortcutLabel("Cmd+↵"),
+      run: () => void this.openWorkspaceDialog(),
+    });
+    if (active) {
+      items.push({
+        id: "act:edit-ws",
+        group: "Actions",
+        label: `Edit workspace "${active.name}"`,
+        hint: "Name, logo, layout & agents",
+        run: () => this.openEditWorkspace(active),
+      });
+      items.push({
+        id: "act:start-all",
+        group: "Actions",
+        label: `Start all panes in "${active.name}"`,
+        run: () => void this.startWorkspace(active),
+      });
+      items.push({
+        id: "act:stop-all",
+        group: "Actions",
+        label: `Stop all panes in "${active.name}"`,
+        run: () => this.stopWorkspace(active),
+      });
+      items.push({
+        id: "act:reset-splits",
+        group: "Actions",
+        label: "Reset pane split sizes",
+        run: () => this.resetAllGridSplits(),
+      });
+    }
+    items.push({
+      id: "act:settings",
+      group: "Actions",
+      label: "Open Appearance & Settings",
+      hint: "Themes, surfaces, font size",
+      shortcut: "Ctrl+,",
+      run: () => this.openSettings(),
+    });
+    items.push({
+      id: "act:zen",
+      group: "Actions",
+      label: this.prefs.zenMode ? "Exit Zen mode" : "Enter Zen mode",
+      shortcut: "Ctrl+Shift+Z",
+      run: () => this.toggleZenMode(),
+    });
+    items.push({
+      id: "act:sidebar",
+      group: "Actions",
+      label: this.sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar",
+      run: () => this.toggleSidebar(),
+    });
+    items.push({
+      id: "act:add-agent",
+      group: "Actions",
+      label: "Add new agent",
+      run: () => this.openAddAgent(),
+    });
+    if (native) {
+      items.push({
+        id: "act:open-project",
+        group: "Actions",
+        label: "Switch project folder…",
+        run: () => void native?.openProject(),
+      });
+    }
+
+    for (const ws of state.workspaces) {
+      items.push({
+        id: `ws:${ws.id}`,
+        group: "Workspaces",
+        label: ws.name,
+        hint: layoutShort(ws.slots),
+        keywords: ws.cwd,
+        run: () => this.openWorkspace(ws.id),
+      });
+    }
+
+    for (const theme of THEMES) {
+      items.push({
+        id: `theme:${theme.id}`,
+        group: "Color Palettes",
+        label: `Theme: ${theme.name}`,
+        hint: theme.tagline,
+        run: () => {
+          this.updatePreferences({ ...this.prefs, theme: theme.id });
+          this.toaster.show(`Theme set to ${theme.name}`, "info");
+        },
+      });
+    }
+
+    const surfaces: Array<[SurfaceStyle, string]> = [
+      ["studio", "Studio Hairline"],
+      ["floating", "Floating Islands"],
+      ["glass", "Atmospheric Glass"],
+    ];
+    for (const [surfId, surfLabel] of surfaces) {
+      items.push({
+        id: `surf:${surfId}`,
+        group: "Surface Styles",
+        label: `Surface: ${surfLabel}`,
+        run: () => {
+          this.updatePreferences({ ...this.prefs, surface: surfId });
+          this.toaster.show(`Surface style: ${surfLabel}`, "info");
+        },
+      });
+    }
+
+    for (const agent of this.visibleAgents(state.agents)) {
+      items.push({
+        id: `agent:${agent.id}`,
+        group: "Quick Launch Agent",
+        label: `Launch ${agent.name}`,
+        hint: agent.builtin ? "Built-in" : agent.command,
+        run: () => void this.quickWorkspace(agent),
+      });
+    }
+
+    this.commandPalette.open(items);
   }
 
   private openHelp(): void {

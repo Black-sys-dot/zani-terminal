@@ -1,3 +1,5 @@
+import { copyText } from "./format";
+
 export type NativeInfo = {
   version: string;
   platform: string;
@@ -7,8 +9,12 @@ export type NativeInfo = {
 };
 
 export type ZaniNativeBridge = {
-  pickFolder: () => Promise<string | null>;
+  pickFolder: (current?: string) => Promise<string | null>;
+  pickFile?: (options?: { title?: string; filters?: Array<{ name: string; extensions: string[] }> }) => Promise<string | null>;
   openProject: () => Promise<string | null>;
+  openExternal?: (url: string) => Promise<boolean>;
+  writeClipboard?: (text: string) => Promise<boolean>;
+  readClipboard?: () => Promise<string>;
   info: () => Promise<NativeInfo>;
 };
 
@@ -20,10 +26,69 @@ declare global {
 
 export const native = typeof window !== "undefined" ? (window.zani ?? null) : null;
 
-export async function pickNativeFolder(): Promise<string | null> {
+export async function openExternalUrl(url: string): Promise<boolean> {
+  if (native?.openExternal) {
+    try {
+      const ok = await native.openExternal(url);
+      if (ok) return true;
+    } catch {
+      /* fallback */
+    }
+  }
+  try {
+    const win = window.open(url, "_blank", "noopener,noreferrer");
+    return Boolean(win);
+  } catch {
+    return false;
+  }
+}
+
+export async function writeClipboard(text: string): Promise<boolean> {
+  if (native?.writeClipboard) {
+    try {
+      const ok = await native.writeClipboard(text);
+      if (ok) return true;
+    } catch {
+      /* fallback */
+    }
+  }
+  return copyText(text);
+}
+
+export async function readClipboard(): Promise<string> {
+  if (native?.readClipboard) {
+    try {
+      const text = await native.readClipboard();
+      if (typeof text === "string") return text;
+    } catch {
+      /* fallback */
+    }
+  }
+  try {
+    return await navigator.clipboard.readText();
+  } catch {
+    return "";
+  }
+}
+
+export async function pickNativeFolder(current?: string): Promise<string | null> {
   if (!native) return null;
   try {
-    return await native.pickFolder();
+    return await native.pickFolder(current);
+  } catch {
+    return null;
+  }
+}
+
+export async function pickNativeImage(): Promise<string | null> {
+  if (!native || !native.pickFile) return null;
+  try {
+    return await native.pickFile({
+      title: "Choose a logo image",
+      filters: [
+        { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "svg", "gif"] },
+      ],
+    });
   } catch {
     return null;
   }

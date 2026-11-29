@@ -64,7 +64,7 @@ def agent_logo(agent_id: str, project: str = Depends(get_project)):
     return FileResponse(
         path,
         media_type=logo_media_type(path),
-        headers={"Cache-Control": "no-cache"},
+        headers={"Cache-Control": "no-store"},
     )
 
 

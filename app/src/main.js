@@ -1,6 +1,6 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, dialog, ipcMain, shell, clipboard } = require("electron");
 const { spawn } = require("child_process");
 const fs = require("fs");
 const net = require("net");
@@ -272,6 +272,7 @@ async function createWindow() {
     minWidth: 960,
     minHeight: 620,
     backgroundColor: "#0b0d11",
+    autoHideMenuBar: true,
     title: `${APP_NAME} — ${path.basename(projectPath)}`,
     icon: path.join(__dirname, "..", "resources", "icon.png"),
     show: false,
@@ -297,6 +298,56 @@ async function createWindow() {
     if (url.startsWith(allowed)) return;
     event.preventDefault();
     if (/^https?:/i.test(url)) void shell.openExternal(url);
+  });
+  mainWindow.webContents.on("context-menu", (_event, params) => {
+    const menuTemplate = [];
+
+    if (params.linkURL) {
+      menuTemplate.push({
+        label: "Open Link in Browser",
+        click: () => void shell.openExternal(params.linkURL),
+      });
+      menuTemplate.push({
+        label: "Copy Link Address",
+        click: () => clipboard.writeText(params.linkURL),
+      });
+      menuTemplate.push({ type: "separator" });
+    }
+
+    if (params.selectionText) {
+      menuTemplate.push({
+        label: "Copy",
+        accelerator: "CmdOrCtrl+C",
+        role: "copy",
+      });
+    }
+
+    if (params.isEditable) {
+      menuTemplate.push({
+        label: "Cut",
+        accelerator: "CmdOrCtrl+X",
+        role: "cut",
+      });
+      menuTemplate.push({
+        label: "Paste",
+        accelerator: "CmdOrCtrl+V",
+        role: "paste",
+      });
+    }
+
+    if (params.isEditable || params.selectionText) {
+      menuTemplate.push({ type: "separator" });
+      menuTemplate.push({
+        label: "Select All",
+        accelerator: "CmdOrCtrl+A",
+        role: "selectAll",
+      });
+    }
+
+    if (menuTemplate.length > 0) {
+      const menu = Menu.buildFromTemplate(menuTemplate);
+      menu.popup({ window: mainWindow });
+    }
   });
 
   await mainWindow.loadURL(`http://127.0.0.1:${backendPort}`);
@@ -337,7 +388,8 @@ async function createWindow() {
         console.error("[capture] setup failed", err);
       }
     }
-    if (process.env.ZANI_APP_CAPTURE_DIALOG === "1") {
+    const newDialogOnly = process.env.ZANI_APP_CAPTURE_NEW_DIALOG === "1";
+    if (process.env.ZANI_APP_CAPTURE_DIALOG === "1" || newDialogOnly) {
       try {
         await mainWindow.webContents.executeJavaScript(`
           (() => {
@@ -350,11 +402,64 @@ async function createWindow() {
             add("Demo One");
             add("Demo Two");
             add("Demo Two");
-            document.querySelector('.workspace-dialog button[type="submit"]')?.click();
+            const dialogCwd = ${JSON.stringify(process.env.ZANI_APP_CAPTURE_DIALOG_CWD || "")};
+            if (dialogCwd) {
+              const cwdInput = document.querySelector('.workspace-dialog input[name="cwd"]');
+              if (cwdInput) cwdInput.value = dialogCwd;
+            }
+            ${newDialogOnly ? "" : 'document.querySelector(\'.workspace-dialog button[type="submit"]\')?.click();'}
           })();
         `);
       } catch (err) {
         console.error("[capture] dialog failed", err);
+      }
+    }
+    if (process.env.ZANI_APP_CAPTURE_SIDEBAR_DRAG === "1") {
+      try {
+        const rect = JSON.parse(
+          await mainWindow.webContents.executeJavaScript(`
+            (() => {
+              const el = document.querySelector("#sidebar-resizer");
+              if (!el) return "null";
+              const r = el.getBoundingClientRect();
+              return JSON.stringify({ x: r.x, y: r.y, width: r.width, height: r.height });
+            })()
+          `),
+        );
+        if (rect) {
+          const startX = Math.round(rect.x + rect.width / 2);
+          const startY = Math.round(rect.y + rect.height / 2);
+          mainWindow.webContents.sendInputEvent({
+            type: "mouseDown", x: startX, y: startY, button: "left", clickCount: 1,
+          });
+          mainWindow.webContents.sendInputEvent({
+            type: "mouseMove", x: startX + 80, y: startY, button: "left",
+          });
+          mainWindow.webContents.sendInputEvent({
+            type: "mouseUp", x: startX + 80, y: startY, button: "left", clickCount: 1,
+          });
+        }
+      } catch (err) {
+        console.error("[capture] sidebar drag failed", err);
+      }
+    }
+    const sidebarCapture = process.env.ZANI_APP_CAPTURE_SIDEBAR || "";
+    if (sidebarCapture === "collapse" || sidebarCapture === "toggle") {
+      try {
+        await mainWindow.webContents.executeJavaScript(`
+          (() => {
+            document.querySelectorAll("dialog[open]").forEach((dialog) => dialog.close());
+            document.querySelectorAll(".toast").forEach((toast) => toast.remove());
+            document.querySelector("#sidebar-toggle")?.click();
+            setTimeout(() => {
+              ${sidebarCapture === "toggle"
+                ? 'document.querySelector("#sidebar-toggle")?.click();'
+                : 'const card = document.querySelector(".agent-card"); card?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));'}
+            }, 300);
+          })();
+        `);
+      } catch (err) {
+        console.error("[capture] sidebar failed", err);
       }
     }
     const captureDelay = Number(process.env.ZANI_APP_CAPTURE_DELAY || 2500);
@@ -371,8 +476,53 @@ async function createWindow() {
             panes: document.querySelectorAll(".workspace-grid:not([hidden]) .workspace-pane").length,
             terminals: document.querySelectorAll(".workspace-grid:not([hidden]) .session-view").length,
             dialogOpen: Boolean(document.querySelector(".workspace-dialog[open]")),
+            foldersOpen: Boolean(document.querySelector(".workspace-edit-dialog[open]")),
+            sidebar: (() => {
+              const sidebar = document.querySelector("#sidebar");
+              if (!sidebar) return null;
+              const rect = sidebar.getBoundingClientRect();
+              const tip = document.querySelector(".rail-tip");
+              return {
+                width: Math.round(rect.width),
+                collapsed: sidebar.classList.contains("is-collapsed"),
+                cssWidth: getComputedStyle(document.documentElement).getPropertyValue("--sidebar-width").trim(),
+                tip: tip?.textContent || "",
+                tipVisible: Boolean(tip && !tip.hidden)
+              };
+            })(),
+            dialogGeometry: (() => {
+              const d = document.querySelector(".workspace-dialog[open], .workspace-edit-dialog[open]");
+              if (!d) return null;
+              const r = d.getBoundingClientRect();
+              const s = getComputedStyle(d);
+              return {
+                className: d.className,
+                x: r.x, y: r.y, width: r.width, height: r.height,
+                display: s.display, visibility: s.visibility, opacity: s.opacity,
+                position: s.position, zIndex: s.zIndex,
+                centerText: document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.className || "",
+                text: (d.textContent || "").replace(/\\s+/g, " ").slice(0, 180)
+              };
+            })(),
             emptyVisible: !document.querySelector("#empty-state")?.hidden,
-            project: document.querySelector("#project-path")?.textContent
+            project: document.querySelector("#project-path")?.textContent,
+            layout: (() => {
+              const pane = document.querySelector(".workspace-grid:not([hidden]) .workspace-pane");
+              if (!pane) return null;
+              const view = pane.querySelector(".session-view");
+              const body = pane.querySelector(".term-body");
+              const xterm = pane.querySelector(".xterm");
+              const screen = pane.querySelector(".xterm-screen");
+              return {
+                pane: pane.clientWidth,
+                view: view?.clientWidth,
+                body: body?.clientWidth,
+                xterm: xterm?.clientWidth,
+                screen: screen?.clientWidth,
+                xtermStyle: xterm?.getAttribute("style"),
+                screenStyle: screen?.getAttribute("style")
+              };
+            })()
           })`,
         );
         console.log(`[capture] ${state}`);
@@ -510,15 +660,31 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-ipcMain.handle("zani:pick-folder", async () => {
+ipcMain.handle("zani:pick-folder", async (_event, current) => {
   const options = {
     title: "Choose a working directory",
-    defaultPath: projectPath,
+    defaultPath: typeof current === "string" && isDirectory(current) ? current : projectPath,
     properties: ["openDirectory", "createDirectory"],
   };
   const result = mainWindow
     ? await dialog.showOpenDialog(mainWindow, options)
     : await dialog.showOpenDialog(options);
+  return result.canceled ? null : result.filePaths[0] || null;
+});
+
+ipcMain.handle("zani:pick-file", async (_event, options = {}) => {
+  const dialogOptions = {
+    title: options.title || "Choose a file",
+    defaultPath: projectPath,
+    properties: ["openFile"],
+    filters: options.filters || [
+      { name: "Images", extensions: ["png", "jpg", "jpeg", "webp", "svg", "gif"] },
+      { name: "All Files", extensions: ["*"] },
+    ],
+  };
+  const result = mainWindow
+    ? await dialog.showOpenDialog(mainWindow, dialogOptions)
+    : await dialog.showOpenDialog(dialogOptions);
   return result.canceled ? null : result.filePaths[0] || null;
 });
 
@@ -534,6 +700,31 @@ ipcMain.handle("zani:info", () => ({
   project: projectPath,
   channel: process.env.ZANI_APP_CHANNEL || "production",
 }));
+
+ipcMain.handle("zani:open-external", async (_event, url) => {
+  if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+    try {
+      await shell.openExternal(url);
+      return true;
+    } catch (err) {
+      console.error("[open-external] failed", err);
+      return false;
+    }
+  }
+  return false;
+});
+
+ipcMain.handle("zani:write-clipboard", (_event, text) => {
+  if (typeof text === "string") {
+    clipboard.writeText(text);
+    return true;
+  }
+  return false;
+});
+
+ipcMain.handle("zani:read-clipboard", () => {
+  return clipboard.readText();
+});
 
 async function start() {
   projectPath = defaultProject();

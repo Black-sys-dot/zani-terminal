@@ -33,8 +33,21 @@ export function avatarTone(name: string): string {
   return `tone-${hash}`;
 }
 
-export function logoUrl(agentId: string): string {
-  return `/api/agents/${encodeURIComponent(agentId)}/logo`;
+export function logoUrl(agentId: string, version?: string): string {
+  const url = `/api/agents/${encodeURIComponent(agentId)}/logo`;
+  return version ? `${url}?v=${encodeURIComponent(version)}` : url;
+}
+
+export function workspaceLogoUrl(workspaceId: string, version?: string): string {
+  const url = `/api/workspaces/${encodeURIComponent(workspaceId)}/logo`;
+  return version ? `${url}?v=${encodeURIComponent(version)}` : url;
+}
+
+export function nameInitials(name: string, max = 2): string {
+  const words = name.trim().split(/[\s_-]+/).filter(Boolean);
+  if (!words.length) return "?";
+  if (words.length === 1) return words[0].slice(0, max).toUpperCase();
+  return words.slice(0, max).map((w) => w.charAt(0).toUpperCase()).join("");
 }
 
 export function statusLabel(phase: Connection): string {

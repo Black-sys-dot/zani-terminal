@@ -3,7 +3,11 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("zani", {
-  pickFolder: () => ipcRenderer.invoke("zani:pick-folder"),
+  pickFolder: (current) => ipcRenderer.invoke("zani:pick-folder", current),
+  pickFile: (options) => ipcRenderer.invoke("zani:pick-file", options),
   openProject: () => ipcRenderer.invoke("zani:open-project"),
+  openExternal: (url) => ipcRenderer.invoke("zani:open-external", url),
+  writeClipboard: (text) => ipcRenderer.invoke("zani:write-clipboard", text),
+  readClipboard: () => ipcRenderer.invoke("zani:read-clipboard"),
   info: () => ipcRenderer.invoke("zani:info"),
 });

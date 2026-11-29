@@ -58,9 +58,11 @@ def start_session(
             or pane_index >= workspace.slots
         ):
             raise ValueError("Invalid workspace pane index")
-        if workspace.panes[pane_index].agent_id != agent.id:
+        pane = workspace.panes[pane_index]
+        if pane.agent_id != agent.id:
             raise ValueError("Agent does not match the workspace pane")
-        resolved = _require_dir(workspace.cwd) if workspace.cwd else project
+        base = _require_dir(workspace.cwd) if workspace.cwd else _require_dir(project)
+        resolved = _require_dir(pane.cwd) if pane.cwd else base
     elif pane_index is not None:
         raise ValueError("pane_index requires workspace_id")
     else:

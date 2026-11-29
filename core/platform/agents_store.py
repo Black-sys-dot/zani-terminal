@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -428,6 +429,14 @@ def _download_logo(url: str, target: Path) -> None:
         raise ValueError(f"Could not download logo: {exc}") from exc
 
 
+def _file_digest(path: Path) -> str:
+    digest = hashlib.sha1()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(64 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()[:10]
+
+
 def _import_logo(root: Path, agent_id: str, source: str) -> str:
     """Copy or download an image into `.zani/logos` and return its project-relative path."""
     source = _text(source)
@@ -454,7 +463,7 @@ def _import_logo(root: Path, agent_id: str, source: str) -> str:
             except OSError as exc:
                 raise ValueError(f"Could not import logo: {exc}") from exc
         media = logo_media_type(tmp)
-        target = logos / f"{agent_id}{_MEDIA_EXT.get(media, '.png')}"
+        target = logos / f"{agent_id}-{_file_digest(tmp)}{_MEDIA_EXT.get(media, '.png')}"
         os.replace(tmp, target)
         try:
             os.chmod(target, 0o644)

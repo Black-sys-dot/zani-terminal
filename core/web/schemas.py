@@ -50,6 +50,37 @@ class WorkspaceCreate(BaseModel):
     slots: int
     cwd: str | None = None
     panes: list[str] = Field(default_factory=list)
+    pane_cwds: list[str] = Field(default_factory=list)
+    icon: str = "▦"
+    logo_path: str = ""
+    folder_id: str = ""
+
+
+class WorkspaceUpdate(BaseModel):
+    name: str | None = None
+    slots: int | None = None
+    panes: list[str] | None = None
+    cwd: str | None = None
+    pane_cwds: list[str] | None = None
+    icon: str | None = None
+    logo_path: str | None = None
+    folder_id: str | None = None
+
+
+class WorkspaceFolderCreate(BaseModel):
+    name: str
+    color: str | None = None
+
+
+class WorkspaceFolderUpdate(BaseModel):
+    name: str | None = None
+    color: str | None = None
+
+
+class WorkspaceFolderOut(BaseModel):
+    id: str
+    name: str
+    color: str = ""
 
 
 class WorkspaceOut(BaseModel):
@@ -58,7 +89,11 @@ class WorkspaceOut(BaseModel):
     slots: int
     cwd: str
     panes: list[str]
+    pane_cwds: list[str]
     created_at: float
+    icon: str = "▦"
+    logo_path: str = ""
+    folder_id: str = ""
 
     @classmethod
     def from_workspace(cls, workspace: Any) -> WorkspaceOut:
@@ -68,7 +103,11 @@ class WorkspaceOut(BaseModel):
             slots=workspace.slots,
             cwd=workspace.cwd,
             panes=[pane.agent_id for pane in workspace.panes],
+            pane_cwds=[pane.cwd for pane in workspace.panes],
             created_at=workspace.created_at,
+            icon=getattr(workspace, "icon", "▦") or "▦",
+            logo_path=getattr(workspace, "logo_path", "") or "",
+            folder_id=getattr(workspace, "folder_id", "") or "",
         )
 
 
