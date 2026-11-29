@@ -10,6 +10,7 @@ from ..schemas import (
     SettingsUpdate,
     WorkspaceCreate,
     WorkspaceOut,
+    WorkspaceUpdate,
 )
 
 __all__ = [
@@ -24,4 +25,5 @@ __all__ = [
     "SettingsUpdate",
     "WorkspaceCreate",
     "WorkspaceOut",
+    "WorkspaceUpdate",
 ]

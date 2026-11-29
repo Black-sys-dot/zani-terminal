@@ -98,10 +98,29 @@ export class AgentList {
     if (!card || !avatar || !name || !command || !launch || !edit || !remove) return;
 
     const selected = agent.id === selectedId;
+    card.dataset.railLabel = agent.name;
     card.classList.toggle("is-selected", selected);
+    node.classList.toggle("is-selected", selected);
     card.setAttribute("aria-current", selected ? "true" : "false");
-    card.setAttribute("aria-label", `Select ${agent.name}`);
-    card.onclick = () => this.actions.onSelect(agent);
+    card.setAttribute(
+      "aria-label",
+      agent.builtin
+        ? `Select ${agent.name}`
+        : `Select ${agent.name} (click to edit when selected, right-click to edit)`,
+    );
+    card.onclick = () => {
+      if (selected && !agent.builtin) {
+        this.actions.onEdit(agent);
+      } else {
+        this.actions.onSelect(agent);
+      }
+    };
+    card.oncontextmenu = (event) => {
+      event.preventDefault();
+      if (!agent.builtin) {
+        this.actions.onEdit(agent);
+      }
+    };
     card.ondblclick = () => this.actions.onLaunch(agent);
 
     name.textContent = agent.name;

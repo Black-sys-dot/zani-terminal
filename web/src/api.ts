@@ -31,7 +31,17 @@ export type Workspace = {
   slots: number;
   cwd: string;
   panes: string[];
+  pane_cwds: string[];
   created_at: number;
+  icon: string;
+  logo_path: string;
+  folder_id: string;
+};
+
+export type WorkspaceFolder = {
+  id: string;
+  name: string;
+  color?: string;
 };
 
 export type WorkspaceInput = {
@@ -39,6 +49,21 @@ export type WorkspaceInput = {
   slots: number;
   cwd: string | null;
   panes: string[];
+  pane_cwds: string[];
+  icon?: string;
+  logo_path?: string;
+  folder_id?: string;
+};
+
+export type WorkspacePatch = {
+  name?: string;
+  slots?: number;
+  panes?: string[];
+  cwd?: string;
+  pane_cwds?: string[];
+  icon?: string;
+  logo_path?: string;
+  folder_id?: string;
 };
 
 export type AgentPatch = {
@@ -126,8 +151,25 @@ export const api = {
   stopSession: (session_id: string) =>
     command(`/api/sessions/${encodeURIComponent(session_id)}`, { method: "DELETE" }),
   workspaces: () => request<Workspace[]>("/api/workspaces"),
+  workspaceFolders: () => request<WorkspaceFolder[]>("/api/workspaces/folders"),
+  createWorkspaceFolder: (name: string, color = "") =>
+    request<WorkspaceFolder>("/api/workspaces/folders", jsonInit("POST", { name, color })),
+  updateWorkspaceFolder: (id: string, patch: { name?: string; color?: string }) =>
+    request<WorkspaceFolder>(
+      `/api/workspaces/folders/${encodeURIComponent(id)}`,
+      jsonInit("PATCH", patch),
+    ),
+  deleteWorkspaceFolder: (id: string) =>
+    command(`/api/workspaces/folders/${encodeURIComponent(id)}`, { method: "DELETE" }),
+  reorderWorkspaces: (order: string[]) =>
+    request<Workspace[]>("/api/workspaces/order", jsonInit("PUT", order)),
   createWorkspace: (input: WorkspaceInput) =>
     request<Workspace>("/api/workspaces", jsonInit("POST", input)),
+  updateWorkspace: (workspace_id: string, patch: WorkspacePatch) =>
+    request<Workspace>(
+      `/api/workspaces/${encodeURIComponent(workspace_id)}`,
+      jsonInit("PATCH", patch),
+    ),
   deleteWorkspace: (workspace_id: string) =>
     command(`/api/workspaces/${encodeURIComponent(workspace_id)}`, { method: "DELETE" }),
 };

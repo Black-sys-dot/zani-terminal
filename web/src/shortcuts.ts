@@ -3,19 +3,45 @@ export type ShortcutActions = {
   cycle: (delta: number) => void;
   jump: (index: number) => void;
   help: () => void;
+  palette: () => void;
+  settings: () => void;
+  zen: () => void;
 };
 
 export function installShortcuts(actions: ShortcutActions): () => void {
   const onKey = (event: KeyboardEvent): void => {
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName ?? "";
+    const inTerminal = Boolean(target?.closest(".xterm"));
     const typing =
+      inTerminal ||
       tag === "INPUT" ||
       tag === "TEXTAREA" ||
       tag === "SELECT" ||
       Boolean(target?.isContentEditable);
     const mod = event.metaKey || event.ctrlKey;
+    const key = event.key.toLowerCase();
 
+    if (mod && event.shiftKey && (key === "k" || key === "p")) {
+      event.preventDefault();
+      actions.palette();
+      return;
+    }
+    if (mod && !event.shiftKey && key === "k" && !inTerminal) {
+      event.preventDefault();
+      actions.palette();
+      return;
+    }
+    if (mod && event.key === ",") {
+      event.preventDefault();
+      actions.settings();
+      return;
+    }
+    if (mod && event.shiftKey && key === "z") {
+      event.preventDefault();
+      actions.zen();
+      return;
+    }
     if (mod && event.key === "Enter") {
       event.preventDefault();
       actions.launch();
@@ -37,6 +63,6 @@ export function installShortcuts(actions: ShortcutActions): () => void {
     }
   };
 
-  window.addEventListener("keydown", onKey);
-  return () => window.removeEventListener("keydown", onKey);
+  window.addEventListener("keydown", onKey, true);
+  return () => window.removeEventListener("keydown", onKey, true);
 }

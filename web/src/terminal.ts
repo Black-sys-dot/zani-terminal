@@ -3,14 +3,19 @@ import { Terminal } from "xterm";
 
 import type { Agent } from "./api";
 import { el } from "./dom";
-import { copyText, logoUrl, shortenPath, statusLabel } from "./format";
+import { logoUrl, shortenPath, statusLabel } from "./format";
 import { icons } from "./icons";
+import { openExternalUrl, readClipboard, writeClipboard } from "./platform";
 import type { Connection, PaneSession } from "./state";
+import { createTerminalLinkProvider } from "./terminal-links";
 
 export type TerminalActions = {
   onPhase: (sessionId: string, phase: Connection, note?: string) => void;
   onRestart: (tab: PaneSession) => void;
   onToast: (message: string, kind: "info" | "success" | "error") => void;
+  onToggleMaximize?: () => void;
+  onActivity?: (sessionId: string, busy: boolean) => void;
+  fontSize?: number;
 };
 
 function cssVar(name: string, fallback: string): string {
@@ -53,9 +58,11 @@ export class SessionTerminal {
   private readonly body: HTMLDivElement;
   private readonly pip: HTMLElement;
   private readonly nameEl: HTMLElement;
+  private readonly avatar: HTMLElement;
   private readonly statusEl: HTMLElement;
   private readonly cwdText: HTMLElement;
   private readonly recoverBtn: HTMLButtonElement;
+  private readonly maximizeBtn: HTMLButtonElement;
   private readonly term: Terminal;
   private readonly fitAddon: FitAddon;
   private readonly resizeObserver: ResizeObserver;
@@ -67,6 +74,9 @@ export class SessionTerminal {
   private phase: Connection = "idle";
   private note: string | undefined;
   private disposed = false;
+  private resizeTimer: number | null = null;
+  private activityTimer: number | null = null;
+  private busy = false;
 
   constructor(tab: PaneSession, agent: Agent | undefined, actions: TerminalActions) {
     this.tab = tab;
@@ -77,18 +87,8 @@ export class SessionTerminal {
     this.statusEl = el("span", { class: "session-state" });
     this.cwdText = el("span", { class: "cwd-text" });
 
-    const avatar = el("span", { class: "session-avatar" });
-    if (agent?.logo_path) {
-      const image = new Image();
-      image.alt = "";
-      image.src = logoUrl(agent.id);
-      image.onerror = () => {
-        avatar.textContent = (agent.name.charAt(0) || "?").toUpperCase();
-      };
-      avatar.append(image);
-    } else {
-      avatar.textContent = ((agent?.name ?? tab.agent_name).charAt(0) || "?").toUpperCase();
-    }
+    this.avatar = el("span", { class: "session-avatar" });
+    this.renderAgentAvatar(agent);
 
     const cwdButton = el("button", {
       class: "cwd-chip",
@@ -106,12 +106,16 @@ export class SessionTerminal {
       else if (this.phase === "ended") this.actions.onRestart(this.tab);
     });
 
+    this.maximizeBtn = toolButton("Maximize pane", icons.maximize, () => {
+      this.actions.onToggleMaximize?.();
+    });
+
     const header = el("header", {
       class: "session-head",
       children: [
         el("div", {
           class: "session-title",
-          children: [this.pip, avatar, this.nameEl, this.statusEl],
+          children: [this.pip, this.avatar, this.nameEl, this.statusEl],
         }),
         cwdButton,
         el("div", {
@@ -119,10 +123,15 @@ export class SessionTerminal {
           children: [
             toolButton("Copy terminal buffer", icons.copy, () => void this.copyBuffer()),
             toolButton("Clear terminal", icons.broom, () => this.term.clear()),
+            this.maximizeBtn,
             this.recoverBtn,
           ],
         }),
       ],
+    });
+    header.addEventListener("dblclick", (event) => {
+      if ((event.target as HTMLElement | null)?.closest("button")) return;
+      this.actions.onToggleMaximize?.();
     });
 
     this.body = el("div", { class: "term-body" });
@@ -138,19 +147,79 @@ export class SessionTerminal {
 
     this.term = new Terminal({
       cursorBlink: true,
-      fontSize: 13,
+      fontSize: actions.fontSize ?? 13,
       lineHeight: 1.25,
       fontFamily: cssVar("--mono", '"Adwaita Mono", ui-monospace, monospace'),
       theme: terminalTheme(),
+      linkHandler: {
+        activate: (_event, text) => {
+          this.actions.onToast("Opening link in browser…", "info");
+          void openExternalUrl(text);
+        },
+      },
     });
     this.fitAddon = new FitAddon();
     this.term.loadAddon(this.fitAddon);
+    this.term.registerLinkProvider(
+      createTerminalLinkProvider(this.term, (url) => {
+        this.actions.onToast("Opening link in browser…", "info");
+        void openExternalUrl(url);
+      }),
+    );
     this.term.open(this.body);
     this.inputDisposable = this.term.onData((data) => this.send(data));
 
-    this.resizeObserver = new ResizeObserver(() => this.fit());
+    // Custom key handler: Ctrl+Shift+C / Ctrl+C for copy, Ctrl+Shift+V / Ctrl+V for paste
+    this.term.attachCustomKeyEventHandler((event: KeyboardEvent) => {
+      if (event.type !== "keydown") return true;
+
+      const isCtrlOrCmd = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+
+      // Copy: Ctrl+Shift+C always; Ctrl+C / Cmd+C when text is selected
+      if (isCtrlOrCmd && key === "c") {
+        if (event.shiftKey || this.term.hasSelection()) {
+          const selection = this.term.getSelection();
+          if (selection) {
+            void writeClipboard(selection).then((ok) => {
+              this.actions.onToast(ok ? "Copied selection" : "Failed to copy", ok ? "info" : "error");
+            });
+          }
+          return false; // Prevent sending \x03 (SIGINT) to CLI
+        }
+        return true; // No selection: let Ctrl+C send SIGINT to process
+      }
+
+      // Paste: Ctrl+Shift+V, Ctrl+V, or Cmd+V
+      if (isCtrlOrCmd && key === "v") {
+        void this.pasteFromClipboard();
+        return false;
+      }
+
+      return true;
+    });
+
+    // Right-click context menu in terminal
+    this.body.addEventListener("contextmenu", (event: MouseEvent) => {
+      event.preventDefault();
+      this.openContextMenu(event.clientX, event.clientY);
+    });
+
+    // Middle-click to paste (standard Linux terminal behavior)
+    this.body.addEventListener("auxclick", (event: MouseEvent) => {
+      if (event.button === 1) {
+        event.preventDefault();
+        void this.pasteFromClipboard();
+      }
+    });
+
+    this.resizeObserver = new ResizeObserver(() => {
+      if (this.resizeTimer !== null) window.clearTimeout(this.resizeTimer);
+      this.resizeTimer = window.setTimeout(() => this.fit(), 40);
+    });
     this.resizeObserver.observe(this.body);
     document.addEventListener("visibilitychange", this.onVisibility);
+    window.addEventListener("resize", this.onWindowResize);
 
     this.applyPhase(tab.phase, tab.note, false);
     this.updateTab(tab);
@@ -167,6 +236,60 @@ export class SessionTerminal {
     if (tab.phase !== this.phase || tab.note !== this.note) {
       this.applyPhase(tab.phase, tab.note, false);
     }
+  }
+
+  updateAgent(agent: Agent | undefined): void {
+    this.renderAgentAvatar(agent);
+  }
+
+  applyAppearance(fontSize: number): void {
+    if (this.disposed) return;
+    this.term.options.theme = terminalTheme();
+    this.term.options.fontFamily = cssVar("--mono", '"Adwaita Mono", ui-monospace, monospace');
+    if (this.term.options.fontSize !== fontSize) {
+      this.term.options.fontSize = fontSize;
+    }
+    this.scheduleFit();
+  }
+
+  setMaximized(maximized: boolean): void {
+    this.maximizeBtn.innerHTML = maximized ? icons.minimize : icons.maximize;
+    const label = maximized ? "Restore pane grid" : "Maximize pane";
+    this.maximizeBtn.title = label;
+    this.maximizeBtn.setAttribute("aria-label", label);
+    this.maximizeBtn.classList.toggle("is-active", maximized);
+    this.scheduleFit();
+  }
+
+  private markActivity(): void {
+    if (!this.busy) {
+      this.busy = true;
+      this.view.classList.add("is-busy");
+      this.actions.onActivity?.(this.tab.session_id, true);
+    }
+    if (this.activityTimer !== null) window.clearTimeout(this.activityTimer);
+    this.activityTimer = window.setTimeout(() => {
+      this.activityTimer = null;
+      this.busy = false;
+      this.view.classList.remove("is-busy");
+      this.actions.onActivity?.(this.tab.session_id, false);
+    }, 1600);
+  }
+
+  private renderAgentAvatar(agent: Agent | undefined): void {
+    const name = agent?.name ?? this.tab.agent_name;
+    this.avatar.replaceChildren();
+    if (agent?.logo_path) {
+      const image = new Image();
+      image.alt = "";
+      image.src = logoUrl(agent.id, agent.logo_path);
+      image.onerror = () => {
+        this.avatar.textContent = (name.charAt(0) || "?").toUpperCase();
+      };
+      this.avatar.append(image);
+      return;
+    }
+    this.avatar.textContent = (name.charAt(0) || "?").toUpperCase();
   }
 
   connect(): void {
@@ -194,6 +317,7 @@ export class SessionTerminal {
       if (this.ws !== ws) return;
       if (typeof event.data === "string") this.term.write(event.data);
       else this.term.write(new Uint8Array(event.data as ArrayBuffer));
+      this.markActivity();
     };
     ws.onerror = () => {
       /* onclose reports the failure */
@@ -208,19 +332,17 @@ export class SessionTerminal {
   show(focus = true): void {
     if (this.disposed) return;
     if (!this.view.hidden) {
-      this.fit();
+      this.scheduleFit();
       if (focus && this.phase !== "ended") this.term.focus();
       return;
     }
     this.view.hidden = false;
-    requestAnimationFrame(() => {
-      this.fit();
-      if (focus && this.phase !== "ended") this.term.focus();
-    });
+    this.scheduleFit();
+    if (focus && this.phase !== "ended") this.term.focus();
   }
 
   refresh(): void {
-    this.fit();
+    this.scheduleFit();
   }
 
   hide(): void {
@@ -232,15 +354,37 @@ export class SessionTerminal {
     if (this.disposed) return;
     this.disposed = true;
     this.resizeObserver.disconnect();
+    if (this.resizeTimer !== null) {
+      window.clearTimeout(this.resizeTimer);
+      this.resizeTimer = null;
+    }
+    if (this.activityTimer !== null) {
+      window.clearTimeout(this.activityTimer);
+      this.activityTimer = null;
+    }
     document.removeEventListener("visibilitychange", this.onVisibility);
+    window.removeEventListener("resize", this.onWindowResize);
     this.inputDisposable.dispose();
     this.closeSocket();
     this.term.dispose();
     this.view.remove();
   }
 
+  private scheduleFit(): void {
+    if (this.disposed) return;
+    this.fit();
+    requestAnimationFrame(() => this.fit());
+    for (const delay of [80, 250, 600]) {
+      window.setTimeout(() => this.fit(), delay);
+    }
+  }
+
   private readonly onVisibility = (): void => {
-    if (!document.hidden) this.fit();
+    if (!document.hidden) this.scheduleFit();
+  };
+
+  private readonly onWindowResize = (): void => {
+    this.scheduleFit();
   };
 
   private applyPhase(phase: Connection, note: string | undefined, notify: boolean): void {
@@ -316,12 +460,104 @@ export class SessionTerminal {
     if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) ws.close();
   }
 
+  private async pasteFromClipboard(): Promise<void> {
+    try {
+      const text = await readClipboard();
+      if (text) {
+        this.send(text);
+      }
+    } catch {
+      /* ignore read errors */
+    }
+  }
+
+  private openContextMenu(x: number, y: number): void {
+    document.querySelectorAll(".term-context-menu").forEach((el) => el.remove());
+
+    const menu = el("div", { class: "term-context-menu" });
+    const selection = this.term.getSelection().trim();
+    const hasSel = Boolean(selection);
+
+    const makeItem = (label: string, shortcut: string, action: () => void) => {
+      const item = el("button", {
+        class: "term-context-item",
+        attrs: { type: "button" },
+        children: [
+          el("span", { text: label }),
+          shortcut ? el("span", { class: "term-context-shortcut", text: shortcut }) : el("span"),
+        ],
+      });
+      item.addEventListener("click", () => {
+        menu.remove();
+        action();
+      });
+      return item;
+    };
+
+    if (hasSel) {
+      menu.append(
+        makeItem("Copy", "Ctrl+C", () => {
+          void writeClipboard(selection).then((ok) => {
+            this.actions.onToast(ok ? "Copied selection" : "Failed to copy", ok ? "info" : "error");
+          });
+        }),
+      );
+
+      if (/^https?:\/\//i.test(selection)) {
+        menu.append(
+          makeItem("Open link in browser", "", () => {
+            this.actions.onToast("Opening link in browser…", "info");
+            void openExternalUrl(selection);
+          }),
+        );
+      }
+      menu.append(el("div", { class: "term-context-sep" }));
+    }
+
+    menu.append(
+      makeItem("Paste", "Ctrl+V", () => {
+        void this.pasteFromClipboard();
+      }),
+    );
+
+    menu.append(el("div", { class: "term-context-sep" }));
+
+    menu.append(
+      makeItem("Select all", "Ctrl+A", () => {
+        this.term.selectAll();
+      }),
+    );
+
+    menu.append(
+      makeItem("Clear terminal", "", () => {
+        this.term.clear();
+      }),
+    );
+
+    document.body.append(menu);
+    const rect = menu.getBoundingClientRect();
+    const posX = Math.min(x, window.innerWidth - rect.width - 8);
+    const posY = Math.min(y, window.innerHeight - rect.height - 8);
+    menu.style.left = `${Math.max(8, posX)}px`;
+    menu.style.top = `${Math.max(8, posY)}px`;
+
+    const closeHandler = (e: MouseEvent) => {
+      if (!menu.contains(e.target as Node)) {
+        menu.remove();
+        document.removeEventListener("pointerdown", closeHandler);
+      }
+    };
+    setTimeout(() => {
+      document.addEventListener("pointerdown", closeHandler);
+    }, 0);
+  }
+
   private writeNotice(text: string): void {
     this.term.write(`\r\n\x1b[90m${text}\x1b[0m\r\n`);
   }
 
   private async copyCwd(): Promise<void> {
-    const ok = await copyText(this.tab.cwd);
+    const ok = await writeClipboard(this.tab.cwd);
     this.actions.onToast(ok ? "Working directory copied" : "Could not copy directory", ok ? "success" : "error");
   }
 
@@ -332,7 +568,7 @@ export class SessionTerminal {
       lines.push(buffer.getLine(index)?.translateToString(true) ?? "");
     }
     const text = lines.join("\n").replace(/\s+$/, "");
-    const ok = await copyText(text);
+    const ok = await writeClipboard(text);
     this.actions.onToast(ok ? "Terminal copied" : "Could not copy terminal", ok ? "success" : "error");
   }
 }
