@@ -15,6 +15,8 @@ export type ZaniNativeBridge = {
   openExternal?: (url: string) => Promise<boolean>;
   writeClipboard?: (text: string) => Promise<boolean>;
   readClipboard?: () => Promise<string>;
+  getPrefs?: () => Promise<unknown>;
+  savePrefs?: (prefs: unknown) => Promise<boolean>;
   info: () => Promise<NativeInfo>;
 };
 
@@ -100,5 +102,23 @@ export async function nativeInfo(): Promise<NativeInfo | null> {
     return await native.info();
   } catch {
     return null;
+  }
+}
+
+export async function loadNativePrefs(): Promise<unknown | null> {
+  if (!native?.getPrefs) return null;
+  try {
+    return await native.getPrefs();
+  } catch {
+    return null;
+  }
+}
+
+export async function saveNativePrefs(prefs: unknown): Promise<void> {
+  if (!native?.savePrefs) return;
+  try {
+    await native.savePrefs(prefs);
+  } catch {
+    /* best-effort */
   }
 }

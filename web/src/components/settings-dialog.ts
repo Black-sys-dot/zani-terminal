@@ -2,10 +2,12 @@ import { el } from "../dom";
 import { icons } from "../icons";
 import {
   DEFAULT_PREFS,
-  THEMES,
+  THEME_FAMILIES,
+  getThemeSpec,
   type DensityMode,
   type SurfaceStyle,
-  type ThemeId,
+  type ThemeFamilyId,
+  type ThemeMode,
   type UIPreferences,
 } from "../themes";
 
@@ -32,7 +34,9 @@ export class SettingsDialog {
   private prefs: UIPreferences;
   private globalCwd = true;
   private readonly handlers: SettingsHandlers;
-  private readonly themeButtons = new Map<ThemeId, HTMLButtonElement>();
+  private readonly familyButtons = new Map<ThemeFamilyId, HTMLButtonElement>();
+  private readonly modeDarkBtn: HTMLButtonElement;
+  private readonly modeLightBtn: HTMLButtonElement;
   private readonly surfaceButtons = new Map<SurfaceStyle, HTMLButtonElement>();
   private readonly densityButtons = new Map<DensityMode, HTMLButtonElement>();
   private readonly fontValue: HTMLElement;
@@ -47,11 +51,24 @@ export class SettingsDialog {
     this.prefs = { ...initialPrefs };
     this.handlers = handlers;
 
+    this.modeDarkBtn = el("button", {
+      class: "settings-pill",
+      text: "Dark",
+      attrs: { type: "button" },
+    });
+    this.modeLightBtn = el("button", {
+      class: "settings-pill",
+      text: "Light",
+      attrs: { type: "button" },
+    });
+    this.modeDarkBtn.addEventListener("click", () => this.setMode("dark"));
+    this.modeLightBtn.addEventListener("click", () => this.setMode("light"));
+
     const themeGrid = el("div", { class: "settings-theme-grid" });
-    for (const theme of THEMES) {
+    for (const fam of THEME_FAMILIES) {
       const swatches = el("div", {
         class: "theme-swatches",
-        children: theme.swatches.map((hex) => {
+        children: [fam.dark.swatches[0], fam.light.swatches[0], fam.dark.swatches[2]].map((hex) => {
           const dot = el("span", { class: "theme-swatch" });
           dot.style.background = hex;
           return dot;
@@ -59,23 +76,25 @@ export class SettingsDialog {
       });
       const btn = el("button", {
         class: "theme-card",
-        attrs: { type: "button", "data-theme-id": theme.id },
+        attrs: { type: "button", "data-family-id": fam.family },
         children: [
           swatches,
           el("div", {
             class: "theme-card-copy",
             children: [
-              el("strong", { text: theme.name }),
-              el("span", { text: theme.tagline }),
+              el("strong", { text: fam.label }),
+              el("span", { class: "theme-card-sub", text: fam.dark.name }),
             ],
           }),
           el("span", { class: "theme-card-check", html: icons.check }),
         ],
       });
       btn.addEventListener("click", () => {
-        this.updatePrefs({ theme: theme.id });
+        const currentMode = getThemeSpec(this.prefs.theme).mode;
+        const target = currentMode === "light" ? fam.light.id : fam.dark.id;
+        this.updatePrefs({ theme: target });
       });
-      this.themeButtons.set(theme.id, btn);
+      this.familyButtons.set(fam.family, btn);
       themeGrid.append(btn);
     }
 
@@ -162,7 +181,7 @@ export class SettingsDialog {
 
     const resetAllBtn = el("button", {
       class: "btn btn-ghost btn-sm",
-      text: "Reset appearance",
+      text: "Reset defaults",
       attrs: { type: "button" },
     });
     resetAllBtn.addEventListener("click", () => {
@@ -186,10 +205,13 @@ export class SettingsDialog {
               class: "settings-head-copy",
               children: [
                 el("h3", { text: "Appearance & Settings", attrs: { id: "settings-dialog-title" } }),
-                el("p", { text: "Changes apply live so you can compare palettes, surfaces, and layout density." }),
+                el("p", { text: "Every palette supports both Dark and Light mode." }),
               ],
             }),
-            el("span", { class: "brand-tag", text: "v2 preview" }),
+            el("div", {
+              class: "settings-pills",
+              children: [this.modeDarkBtn, this.modeLightBtn],
+            }),
           ],
         }),
         el("section", {
@@ -199,7 +221,7 @@ export class SettingsDialog {
               class: "settings-section-head",
               children: [
                 el("span", { class: "settings-label", text: "Color palette" }),
-                el("span", { class: "settings-hint", text: "Updates both app chrome & terminal colors" }),
+                el("span", { class: "settings-hint", text: "Updates app & terminals live" }),
               ],
             }),
             themeGrid,
@@ -211,7 +233,7 @@ export class SettingsDialog {
             el("div", {
               class: "settings-section-head",
               children: [
-                el("span", { class: "settings-label", text: "Surface & layout style" }),
+                el("span", { class: "settings-label", text: "Surface style" }),
                 el("span", { class: "settings-hint", text: "Chrome framing and depth" }),
               ],
             }),
@@ -300,6 +322,12 @@ export class SettingsDialog {
     this.syncUI();
   }
 
+  private setMode(mode: ThemeMode): void {
+    const spec = getThemeSpec(this.prefs.theme);
+    const fam = THEME_FAMILIES.find((f) => f.family === spec.family) ?? THEME_FAMILIES[0];
+    this.updatePrefs({ theme: mode === "light" ? fam.light.id : fam.dark.id });
+  }
+
   private async setCwdMode(globalCwd: boolean): Promise<void> {
     this.globalCwd = globalCwd;
     this.syncUI();
@@ -313,8 +341,18 @@ export class SettingsDialog {
   }
 
   private syncUI(): void {
-    for (const [id, btn] of this.themeButtons) {
-      btn.classList.toggle("is-selected", id === this.prefs.theme);
+    const activeSpec = getThemeSpec(this.prefs.theme);
+    this.modeDarkBtn.classList.toggle("is-selected", activeSpec.mode === "dark");
+    this.modeLightBtn.classList.toggle("is-selected", activeSpec.mode === "light");
+
+    for (const fam of THEME_FAMILIES) {
+      const btn = this.familyButtons.get(fam.family);
+      if (!btn) continue;
+      btn.classList.toggle("is-selected", fam.family === activeSpec.family);
+      const sub = btn.querySelector<HTMLElement>(".theme-card-sub");
+      if (sub) {
+        sub.textContent = activeSpec.mode === "light" ? fam.light.name : fam.dark.name;
+      }
     }
     for (const [id, btn] of this.surfaceButtons) {
       btn.classList.toggle("is-selected", id === this.prefs.surface);

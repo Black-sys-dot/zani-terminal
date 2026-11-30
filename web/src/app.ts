@@ -3,6 +3,7 @@ import { AgentList } from "./components/agent-list";
 import { fillWorkspaceAvatar } from "./components/avatar";
 import { CommandPalette, type PaletteItem } from "./components/command-palette";
 import { FormDialog } from "./components/dialog";
+import { GuildRail } from "./components/guild-rail";
 import { PaneAgentDialog } from "./components/pane-agent-dialog";
 import { SettingsDialog } from "./components/settings-dialog";
 import { Toaster } from "./components/toast";
@@ -22,7 +23,7 @@ import {
   shortcutLabel,
 } from "./format";
 import { icons } from "./icons";
-import { native, nativeInfo, openExternalUrl, pickNativeFolder } from "./platform";
+import { loadNativePrefs, native, nativeInfo, openExternalUrl, pickNativeFolder } from "./platform";
 import { installShortcuts } from "./shortcuts";
 import {
   createStore,
@@ -33,8 +34,11 @@ import {
 import { SessionTerminal } from "./terminal";
 import {
   THEMES,
+  THEME_FAMILIES,
   applyPreferences,
+  getThemeSpec,
   loadPreferences,
+  normalizePreferences,
   savePreferences,
   type SurfaceStyle,
   type UIPreferences,
@@ -46,10 +50,10 @@ const LS_CWDS = "zani.cwds";
 const LS_SIDEBAR_WIDTH = "zani.sidebar.width";
 const LS_SIDEBAR_COLLAPSED = "zani.sidebar.collapsed";
 const MAX_RECENT_CWDS = 6;
-const SIDEBAR_DEFAULT = 280;
-const SIDEBAR_RAIL = 64;
-const SIDEBAR_EXPANDED_MIN = 208;
-const SIDEBAR_MAX = 420;
+const SIDEBAR_DEFAULT = 248;
+const SIDEBAR_RAIL = 0;
+const SIDEBAR_EXPANDED_MIN = 196;
+const SIDEBAR_MAX = 380;
 
 type PaneRuntime = {
   index: number;
@@ -72,58 +76,49 @@ type WorkspaceRuntime = {
 };
 
 const SHELL = `
-<div class="shell">
-  <aside class="sidebar" id="sidebar">
-    <header class="brand">
-      <div class="brand-mark" data-rail-label="Zani Harness"><img src="/logo.png" alt="" /></div>
-      <div class="brand-copy">
-        <h1>Zani</h1>
-        <p>Harness</p>
-      </div>
-      <span class="brand-tag" id="brand-tag">local</span>
-      <button class="sidebar-toggle" id="sidebar-toggle" type="button" title="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true">
-        ${icons.chevronLeft}
-      </button>
-    </header>
+<div class="shell" id="shell">
+  <nav class="guild-rail" id="guild-rail" aria-label="Workspaces and folders rail">
+    <button class="guild-item guild-brand" id="rail-brand" type="button" data-rail-label="Zani Harness — toggle drawer" aria-label="Toggle workspace drawer">
+      <img src="/logo.png" alt="" />
+      <span class="guild-channel-tag" id="brand-tag">v2</span>
+    </button>
+    <div class="guild-sep"></div>
+    <div class="guild-scroll" id="guild-rail-items"></div>
+    <button class="guild-item guild-action" id="rail-new-ws" type="button" data-rail-label="New workspace (${shortcutLabel("Cmd+↵")})" aria-label="New workspace">${icons.plus}</button>
+    <div class="guild-rail-foot">
+      <button class="guild-item guild-util project-switch" id="project-switch" type="button" data-rail-label="Switch project folder" aria-label="Switch project folder">${icons.folder}</button>
+      <button class="guild-item guild-util" id="rail-palette" type="button" data-rail-label="Command palette (Ctrl+Shift+K)" aria-label="Command palette">${icons.search}</button>
+      <button class="guild-item guild-util" id="rail-settings" type="button" data-rail-label="Appearance & Settings (Ctrl+,)" aria-label="Themes and Settings">${icons.settings}</button>
+      <button class="guild-item guild-util" id="shortcuts-btn" type="button" data-rail-label="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">${icons.keyboard}</button>
+    </div>
+  </nav>
 
-    <div class="project-row">
+  <aside class="sidebar channel-drawer" id="sidebar">
+    <header class="drawer-head">
       <button class="project-chip" id="project-chip" type="button" title="Copy project path" data-rail-label="Project">
         <span class="project-icon">${icons.folder}</span>
         <span class="project-path" id="project-path">Loading project…</span>
         <span class="project-copy">${icons.copy}</span>
       </button>
-      <button class="icon-btn project-switch" id="project-switch" type="button" title="Open project" aria-label="Open project" data-rail-label="Open project">${icons.folder}</button>
-    </div>
+      <button class="sidebar-toggle" id="sidebar-toggle" type="button" title="Collapse drawer" aria-label="Collapse drawer" aria-expanded="true">
+        ${icons.chevronLeft}
+      </button>
+    </header>
 
     <div class="section-row">
-      <span class="section-title" title="Hold and drag a workspace onto another to create a folder">Workspaces <span class="agent-count" id="workspace-count"></span></span>
+      <span class="section-title" title="Drag a workspace onto another or onto a folder in the rail">Workspaces <span class="agent-count" id="workspace-count"></span></span>
       <button class="icon-btn" id="new-workspace-folder" type="button" title="New workspace folder" aria-label="New workspace folder">${icons.folder}</button>
-      <button class="icon-btn" id="new-workspace" type="button" title="New workspace" aria-label="New workspace" data-rail-label="New workspace">${icons.plus}</button>
+      <button class="icon-btn" id="new-workspace" type="button" title="New workspace" aria-label="New workspace">${icons.plus}</button>
     </div>
     <div class="workspace-list" id="workspace-list"></div>
 
     <div class="section-row">
       <span class="section-title">Agents <span class="agent-count" id="agent-count"></span></span>
-      <button class="icon-btn" id="add-agent" type="button" title="Add agent" aria-label="Add agent" data-rail-label="Add agent">${icons.plus}</button>
+      <button class="icon-btn" id="add-agent" type="button" title="Add agent" aria-label="Add agent">${icons.plus}</button>
     </div>
     <div class="agent-list" id="agent-list"></div>
 
-    <footer class="sidebar-foot">
-      <button class="btn btn-primary launch-btn" id="new-workspace-btn" type="button" data-rail-label="New workspace">
-        ${icons.grid}
-        <span>New workspace</span>
-        <kbd>${shortcutLabel("Cmd+↵")}</kbd>
-      </button>
-      <div class="foot-row">
-        <div class="foot-actions">
-          <button class="link-btn" id="foot-palette" type="button" title="Command palette (Ctrl+Shift+K)" data-rail-label="Command palette">${icons.search}<span>Palette</span></button>
-          <button class="link-btn" id="foot-settings" type="button" title="Appearance & Settings (Ctrl+,)" data-rail-label="Settings">${icons.settings}<span>Settings</span></button>
-          <button class="link-btn" id="shortcuts-btn" type="button" title="Keyboard shortcuts (?)" data-rail-label="Shortcuts">${icons.keyboard}</button>
-        </div>
-        <span class="foot-project" id="foot-project"></span>
-      </div>
-    </footer>
-    <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" aria-valuemin="${SIDEBAR_RAIL}" aria-valuemax="${SIDEBAR_MAX}" aria-valuenow="${SIDEBAR_DEFAULT}" tabindex="0" title="Drag to resize sidebar"></div>
+    <div class="sidebar-resizer" id="sidebar-resizer" role="separator" aria-orientation="vertical" aria-label="Resize drawer" aria-valuemin="${SIDEBAR_RAIL}" aria-valuemax="${SIDEBAR_MAX}" aria-valuenow="${SIDEBAR_DEFAULT}" tabindex="0" title="Drag to resize drawer"></div>
   </aside>
 
   <main class="main">
@@ -134,12 +129,12 @@ const SHELL = `
     <div class="mobile-bar">
       <button class="icon-btn" id="menu-btn" type="button" aria-label="Open sidebar">${icons.menu}</button>
       <span class="mobile-title">Zani Harness</span>
-      <button class="icon-btn" id="mobile-settings" type="button" aria-label="Settings">${icons.settings}</button>
       <button class="icon-btn" id="mobile-new-workspace" type="button" aria-label="New workspace">${icons.plus}</button>
     </div>
 
     <div class="workspace-bar" id="workspace-bar" hidden>
       <div class="workspace-heading">
+        <button class="icon-btn drawer-open-btn" id="drawer-open-btn" type="button" title="Show workspace drawer" aria-label="Show workspace drawer">${icons.chevronRight}</button>
         <div class="workspace-avatar workspace-bar-avatar" id="workspace-avatar"></div>
         <strong id="workspace-name"></strong>
         <button class="workspace-meta-pill" id="workspace-meta" type="button" title="Edit workspace layout & agents"></button>
@@ -151,12 +146,7 @@ const SHELL = `
       <div class="workspace-actions">
         <button class="btn btn-ghost btn-sm" id="start-all" type="button">${icons.play}<span>Start all</span></button>
         <button class="btn btn-ghost btn-sm" id="stop-all" type="button">${icons.stop}<span>Stop all</span></button>
-        <button class="btn btn-ghost btn-sm" id="edit-workspace-top" type="button" title="Edit workspace name, icon, layout, or agents">${icons.edit}<span>Edit</span></button>
-        <span class="bar-divider" aria-hidden="true"></span>
-        <button class="icon-btn bar-icon-btn" id="palette-btn" type="button" title="Command palette (Ctrl+Shift+K)" aria-label="Command palette">${icons.search}</button>
         <button class="icon-btn bar-icon-btn" id="zen-btn" type="button" title="Toggle Zen mode (Ctrl+Shift+Z)" aria-label="Toggle Zen mode">${icons.zen}</button>
-        <button class="icon-btn bar-icon-btn" id="settings-btn" type="button" title="Themes & Settings (Ctrl+,)" aria-label="Themes & Settings">${icons.palette}</button>
-        <button class="btn btn-ghost btn-sm" id="new-workspace-top" type="button">${icons.plus}<span>New</span></button>
       </div>
     </div>
 
@@ -167,16 +157,13 @@ const SHELL = `
         <div class="hero-copy">
           <p class="kicker">Multi-Agent Terminal Studio</p>
           <h2>Run a grid of agents in <span class="hero-project" id="hero-project">this project</span></h2>
-          <p class="hero-sub">Choose 1, 2, 4, 6, or 8 panes, mix CLIs freely, resize pane splits, and customize your studio palette.</p>
+          <p class="hero-sub">Choose 1, 2, 4, 6, or 8 panes, mix CLIs freely, resize pane splits, and switch dark or light themes.</p>
           <div class="hero-actions">
             <button class="btn btn-primary btn-lg" id="hero-new-workspace" type="button">
               ${icons.grid}<span>New workspace</span>
             </button>
             <button class="btn btn-ghost btn-lg" id="hero-add" type="button">
               ${icons.plus}<span>Add agent</span>
-            </button>
-            <button class="btn btn-ghost btn-lg" id="hero-settings" type="button">
-              ${icons.palette}<span>Themes</span>
             </button>
           </div>
           <div class="hero-templates" id="hero-templates">
@@ -307,6 +294,7 @@ class HarnessApp {
   private readonly toaster: Toaster;
   private readonly agentList: AgentList;
   private readonly workspaceList: WorkspaceList;
+  private readonly guildRail: GuildRail;
   private workspaceFolders: WorkspaceFolder[] = [];
   private readonly workspaceViews = new Map<string, WorkspaceRuntime>();
   private readonly sessionsByWorkspace = new Map<string, Map<number, PaneSession>>();
@@ -320,8 +308,11 @@ class HarnessApp {
   private readonly commandPalette: CommandPalette;
   private readonly helpDialog: HTMLDialogElement;
 
+  private readonly shell: HTMLElement;
+  private readonly guildRailEl: HTMLElement;
   private readonly sidebar: HTMLElement;
   private readonly sidebarToggle: HTMLButtonElement;
+  private readonly drawerOpenBtn: HTMLButtonElement;
   private readonly sidebarResizer: HTMLElement;
   private readonly railTip: HTMLElement;
   private readonly mobileSidebar = window.matchMedia("(max-width: 820px)");
@@ -332,8 +323,6 @@ class HarnessApp {
   private readonly workspaceCount: HTMLElement;
   private readonly agentCount: HTMLElement;
   private readonly addAgentBtn: HTMLButtonElement;
-  private readonly newWorkspaceBtn: HTMLButtonElement;
-  private readonly footProject: HTMLElement;
   private readonly menuBtn: HTMLButtonElement;
   private readonly mobileNewWorkspace: HTMLButtonElement;
   private readonly workspaceBar: HTMLElement;
@@ -344,7 +333,6 @@ class HarnessApp {
   private readonly workspaceCwdText: HTMLElement;
   private readonly startAllBtn: HTMLButtonElement;
   private readonly stopAllBtn: HTMLButtonElement;
-  private readonly editWorkspaceTopBtn: HTMLButtonElement;
   private readonly zenBtn: HTMLButtonElement;
   private readonly zenExitBtn: HTMLButtonElement;
   private readonly stage: HTMLElement;
@@ -373,8 +361,11 @@ class HarnessApp {
     root.innerHTML = SHELL;
     applyPreferences(this.prefs);
 
+    this.shell = must<HTMLElement>(root, "#shell");
+    this.guildRailEl = must<HTMLElement>(root, "#guild-rail");
     this.sidebar = must<HTMLElement>(root, "#sidebar");
     this.sidebarToggle = must<HTMLButtonElement>(root, "#sidebar-toggle");
+    this.drawerOpenBtn = must<HTMLButtonElement>(root, "#drawer-open-btn");
     this.sidebarResizer = must<HTMLElement>(root, "#sidebar-resizer");
     this.railTip = el("div", {
       class: "rail-tip",
@@ -389,8 +380,6 @@ class HarnessApp {
     this.workspaceCount = must<HTMLElement>(root, "#workspace-count");
     this.agentCount = must<HTMLElement>(root, "#agent-count");
     this.addAgentBtn = must<HTMLButtonElement>(root, "#add-agent");
-    this.newWorkspaceBtn = must<HTMLButtonElement>(root, "#new-workspace-btn");
-    this.footProject = must<HTMLElement>(root, "#foot-project");
     this.menuBtn = must<HTMLButtonElement>(root, "#menu-btn");
     this.mobileNewWorkspace = must<HTMLButtonElement>(root, "#mobile-new-workspace");
     this.workspaceBar = must<HTMLElement>(root, "#workspace-bar");
@@ -401,7 +390,6 @@ class HarnessApp {
     this.workspaceCwdText = must<HTMLElement>(root, "#workspace-cwd-text");
     this.startAllBtn = must<HTMLButtonElement>(root, "#start-all");
     this.stopAllBtn = must<HTMLButtonElement>(root, "#stop-all");
-    this.editWorkspaceTopBtn = must<HTMLButtonElement>(root, "#edit-workspace-top");
     this.zenBtn = must<HTMLButtonElement>(root, "#zen-btn");
     this.zenExitBtn = must<HTMLButtonElement>(root, "#zen-exit-btn");
     this.stage = must<HTMLElement>(root, "#stage");
@@ -429,6 +417,12 @@ class HarnessApp {
       onDropOnWorkspace: (sourceId, targetId) => void this.handleDropOnWorkspace(sourceId, targetId),
       onDropOnFolder: (sourceId, folderId) => void this.handleDropOnFolder(sourceId, folderId),
       onDropToRoot: (sourceId) => void this.handleDropToRoot(sourceId),
+    });
+    this.guildRail = new GuildRail(must<HTMLElement>(root, "#guild-rail-items"), {
+      onOpenWorkspace: (workspace) => this.openWorkspace(workspace.id),
+      onSelectFolder: (folder) => this.focusFolderFromRail(folder),
+      onDropOnWorkspace: (sourceId, targetId) => void this.handleDropOnWorkspace(sourceId, targetId),
+      onDropOnFolder: (sourceId, folderId) => void this.handleDropOnFolder(sourceId, folderId),
     });
 
     this.agentDialog = new FormDialog({
@@ -555,7 +549,14 @@ class HarnessApp {
   }
 
   private async hydrate(): Promise<void> {
-    const info = await nativeInfo();
+    const [info, nativePrefs] = await Promise.all([nativeInfo(), loadNativePrefs()]);
+    if (nativePrefs) {
+      this.prefs = normalizePreferences(nativePrefs);
+      applyPreferences(this.prefs);
+      this.syncZenUI();
+      this.renderHeroThemes();
+      this.settingsDialog.syncExternal(this.prefs, this.store.get().settings.global_cwd);
+    }
     this.packaged = info?.packaged ?? false;
     this.channel = info?.channel || "production";
     this.brandTag.textContent =
@@ -618,14 +619,17 @@ class HarnessApp {
 
   private bindEvents(): void {
     for (const button of [
-      this.newWorkspaceBtn,
       this.mobileNewWorkspace,
       must<HTMLButtonElement>(this.root, "#new-workspace"),
-      must<HTMLButtonElement>(this.root, "#new-workspace-top"),
       must<HTMLButtonElement>(this.root, "#hero-new-workspace"),
+      must<HTMLButtonElement>(this.root, "#rail-new-ws"),
     ]) {
       button.addEventListener("click", () => void this.openWorkspaceDialog());
     }
+    must<HTMLButtonElement>(this.root, "#rail-brand").addEventListener("click", () =>
+      this.toggleSidebar(),
+    );
+    this.drawerOpenBtn.addEventListener("click", () => this.toggleSidebar());
     for (const button of [
       this.addAgentBtn,
       must<HTMLButtonElement>(this.root, "#hero-add"),
@@ -646,28 +650,16 @@ class HarnessApp {
       const workspace = this.activeWorkspace();
       if (workspace) this.stopWorkspace(workspace);
     });
-    this.editWorkspaceTopBtn.addEventListener("click", () => {
-      const workspace = this.activeWorkspace();
-      if (workspace) this.openEditWorkspace(workspace);
-    });
     this.workspaceMeta.addEventListener("click", () => {
       const workspace = this.activeWorkspace();
       if (workspace) this.openEditWorkspace(workspace);
     });
-    for (const btn of [
-      must<HTMLButtonElement>(this.root, "#settings-btn"),
-      must<HTMLButtonElement>(this.root, "#foot-settings"),
-      must<HTMLButtonElement>(this.root, "#hero-settings"),
-      must<HTMLButtonElement>(this.root, "#mobile-settings"),
-    ]) {
-      btn.addEventListener("click", () => this.openSettings());
-    }
-    for (const btn of [
-      must<HTMLButtonElement>(this.root, "#palette-btn"),
-      must<HTMLButtonElement>(this.root, "#foot-palette"),
-    ]) {
-      btn.addEventListener("click", () => this.openCommandPalette());
-    }
+    must<HTMLButtonElement>(this.root, "#rail-settings").addEventListener("click", () =>
+      this.openSettings(),
+    );
+    must<HTMLButtonElement>(this.root, "#rail-palette").addEventListener("click", () =>
+      this.openCommandPalette(),
+    );
     this.zenBtn.addEventListener("click", () => this.toggleZenMode());
     this.zenExitBtn.addEventListener("click", () => this.toggleZenMode());
     this.projectChip.addEventListener("click", () => void this.copyProjectPath());
@@ -703,29 +695,31 @@ class HarnessApp {
     this.sidebarResizer.addEventListener("keydown", (event) =>
       this.resizeSidebarWithKeyboard(event),
     );
-    this.sidebar.addEventListener("pointerover", (event) => {
-      const target = this.railTipTargetFor(event);
-      if (target) this.showRailTip(target);
-    });
-    this.sidebar.addEventListener("pointerout", (event) => {
-      const target = this.railTipTargetFor(event);
-      if (!target) return;
-      const related = event.relatedTarget;
-      if (related instanceof Node && target.contains(related)) return;
-      this.hideRailTip();
-    });
-    this.sidebar.addEventListener("focusin", (event) => {
-      const target = this.railTipTargetFor(event);
-      if (target) this.showRailTip(target);
-    });
-    this.sidebar.addEventListener("focusout", (event) => {
-      const target = this.railTipTargetFor(event);
-      if (!target) return;
-      const related = event.relatedTarget;
-      if (related instanceof Node && target.contains(related)) return;
-      this.hideRailTip();
-    });
-    this.sidebar.addEventListener("scroll", () => this.hideRailTip(), true);
+    for (const host of [this.sidebar, this.guildRailEl]) {
+      host.addEventListener("pointerover", (event) => {
+        const target = this.railTipTargetFor(event);
+        if (target) this.showRailTip(target);
+      });
+      host.addEventListener("pointerout", (event) => {
+        const target = this.railTipTargetFor(event);
+        if (!target) return;
+        const related = event.relatedTarget;
+        if (related instanceof Node && target.contains(related)) return;
+        this.hideRailTip();
+      });
+      host.addEventListener("focusin", (event) => {
+        const target = this.railTipTargetFor(event);
+        if (target) this.showRailTip(target);
+      });
+      host.addEventListener("focusout", (event) => {
+        const target = this.railTipTargetFor(event);
+        if (!target) return;
+        const related = event.relatedTarget;
+        if (related instanceof Node && target.contains(related)) return;
+        this.hideRailTip();
+      });
+      host.addEventListener("scroll", () => this.hideRailTip(), true);
+    }
     window.addEventListener("blur", () => this.hideRailTip());
     this.mobileSidebar.addEventListener("change", () => {
       this.hideRailTip();
@@ -745,11 +739,14 @@ class HarnessApp {
   private applySidebarWidth(width: number): void {
     const clamped = Math.min(SIDEBAR_MAX, Math.max(SIDEBAR_RAIL, Math.round(width)));
     const rail = !this.mobileSidebar.matches && clamped < SIDEBAR_EXPANDED_MIN;
-    this.sidebarWidth = clamped;
-    document.documentElement.style.setProperty("--sidebar-width", `${clamped}px`);
+    const effective = rail ? 0 : clamped;
+    this.sidebarWidth = effective;
+    document.documentElement.style.setProperty("--sidebar-width", `${effective}px`);
     this.sidebar.classList.toggle("is-collapsed", rail);
-    this.sidebarResizer.setAttribute("aria-valuenow", String(clamped));
-    const label = rail ? "Expand sidebar" : "Collapse sidebar";
+    this.shell.classList.toggle("is-drawer-collapsed", rail);
+    this.drawerOpenBtn.hidden = !rail;
+    this.sidebarResizer.setAttribute("aria-valuenow", String(effective));
+    const label = rail ? "Expand drawer" : "Collapse drawer";
     this.sidebarToggle.innerHTML = rail ? icons.chevronRight : icons.chevronLeft;
     this.sidebarToggle.title = label;
     this.sidebarToggle.setAttribute("aria-label", label);
@@ -862,12 +859,38 @@ class HarnessApp {
   }
 
   private railTipTargetFor(event: Event): HTMLElement | null {
-    if (!this.sidebar.classList.contains("is-collapsed")) return null;
     const target =
       event.target instanceof Element
         ? event.target.closest<HTMLElement>("[data-rail-label]")
         : null;
-    return target && this.sidebar.contains(target) ? target : null;
+    if (!target) return null;
+    if (this.guildRailEl.contains(target)) return target;
+    if (this.sidebar.classList.contains("is-collapsed") && this.sidebar.contains(target)) {
+      return target;
+    }
+    return null;
+  }
+
+  private focusFolderFromRail(folder: WorkspaceFolder): void {
+    if (this.sidebarCollapsed && !this.mobileSidebar.matches) {
+      this.sidebarCollapsed = false;
+      writeStorage(LS_SIDEBAR_COLLAPSED, "0");
+      this.renderSidebar();
+    }
+    if (this.mobileSidebar.matches) {
+      document.body.classList.add("nav-open");
+    }
+    const group = this.root.querySelector<HTMLElement>(
+      `.workspace-folder-group[data-folder-id="${folder.id}"]`,
+    );
+    if (group?.classList.contains("is-collapsed")) {
+      group.querySelector<HTMLButtonElement>(".workspace-folder-heading")?.click();
+    }
+    group?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    const first = this.store.get().workspaces.find((w) => w.folder_id === folder.id);
+    if (first && first.id !== this.store.get().activeWorkspaceId) {
+      this.openWorkspace(first.id);
+    }
   }
 
   private showRailTip(target: HTMLElement): void {
@@ -905,7 +928,6 @@ class HarnessApp {
     this.projectChip.dataset.railLabel = path
       ? `Project: ${shortenPath(path, 44)}`
       : "Project";
-    this.footProject.textContent = path ? basename(path) : "";
     this.heroProject.textContent = path ? basename(path) : "this project";
 
     const agents = this.visibleAgents(state.agents);
@@ -913,13 +935,22 @@ class HarnessApp {
     this.workspaceCount.textContent = state.workspaces.length
       ? String(state.workspaces.length)
       : "";
+    const running = this.runningCounts(state.workspaces);
+    const busyIds = this.busyWorkspaceIds();
     this.agentList.render(agents, state.selectedAgentId);
     this.workspaceList.render(
       state.workspaces,
       state.activeWorkspaceId,
-      this.runningCounts(state.workspaces),
+      running,
       this.workspaceFolders,
-      this.busyWorkspaceIds(),
+      busyIds,
+    );
+    this.guildRail.render(
+      state.workspaces,
+      state.activeWorkspaceId,
+      running,
+      this.workspaceFolders,
+      busyIds,
     );
     this.settingsDialog.syncExternal(this.prefs, state.settings.global_cwd);
 
@@ -965,12 +996,21 @@ class HarnessApp {
 
   private refreshWorkspaceChrome(): void {
     const state = this.store.get();
+    const running = this.runningCounts(state.workspaces);
+    const busyIds = this.busyWorkspaceIds();
     this.workspaceList.render(
       state.workspaces,
       state.activeWorkspaceId,
-      this.runningCounts(state.workspaces),
+      running,
       this.workspaceFolders,
-      this.busyWorkspaceIds(),
+      busyIds,
+    );
+    this.guildRail.render(
+      state.workspaces,
+      state.activeWorkspaceId,
+      running,
+      this.workspaceFolders,
+      busyIds,
     );
     if (state.workspaces.some((workspace) => workspace.id === state.activeWorkspaceId)) {
       this.renderWorkspaceBar(state);
@@ -2145,21 +2185,32 @@ class HarnessApp {
 
   private renderHeroThemes(): void {
     this.heroThemeBar.replaceChildren();
-    for (const theme of THEMES) {
-      const swatches = theme.swatches
-        .slice(1)
-        .map((hex) => {
-          const dot = el("i");
-          dot.style.background = hex;
-          return dot;
-        });
+    const current = getThemeSpec(this.prefs.theme);
+    const modeToggle = el("button", {
+      class: "hero-theme-pill hero-mode-toggle",
+      text: current.mode === "dark" ? "Dark" : "Light",
+      attrs: { type: "button", title: "Toggle Dark / Light mode" },
+    });
+    modeToggle.addEventListener("click", () => {
+      const fam = THEME_FAMILIES.find((f) => f.family === current.family) ?? THEME_FAMILIES[0];
+      this.updatePreferences({
+        ...this.prefs,
+        theme: current.mode === "dark" ? fam.light.id : fam.dark.id,
+      });
+    });
+    this.heroThemeBar.append(modeToggle);
+
+    for (const fam of THEME_FAMILIES) {
+      const spec = current.mode === "light" ? fam.light : fam.dark;
+      const dot = el("i");
+      dot.style.background = spec.swatches[2];
       const btn = el("button", {
-        class: `hero-theme-pill ${this.prefs.theme === theme.id ? "is-selected" : ""}`,
-        attrs: { type: "button", title: `${theme.name} — ${theme.tagline}` },
-        children: [...swatches, el("span", { text: theme.name })],
+        class: `hero-theme-pill ${current.family === fam.family ? "is-selected" : ""}`,
+        attrs: { type: "button", title: `${spec.name} — ${spec.tagline}` },
+        children: [dot, el("span", { text: fam.label })],
       });
       btn.addEventListener("click", () => {
-        this.updatePreferences({ ...this.prefs, theme: theme.id });
+        this.updatePreferences({ ...this.prefs, theme: spec.id });
       });
       this.heroThemeBar.append(btn);
     }
@@ -2211,6 +2262,19 @@ class HarnessApp {
       hint: "Themes, surfaces, font size",
       shortcut: "Ctrl+,",
       run: () => this.openSettings(),
+    });
+    const curSpec = getThemeSpec(this.prefs.theme);
+    items.push({
+      id: "act:toggle-mode",
+      group: "Actions",
+      label: curSpec.mode === "dark" ? "Switch to Light mode" : "Switch to Dark mode",
+      hint: curSpec.familyName,
+      run: () => {
+        const fam = THEME_FAMILIES.find((f) => f.family === curSpec.family) ?? THEME_FAMILIES[0];
+        const nextTheme = curSpec.mode === "dark" ? fam.light : fam.dark;
+        this.updatePreferences({ ...this.prefs, theme: nextTheme.id });
+        this.toaster.show(`Switched to ${nextTheme.name}`, "info");
+      },
     });
     items.push({
       id: "act:zen",

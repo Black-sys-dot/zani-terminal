@@ -726,6 +726,18 @@ ipcMain.handle("zani:read-clipboard", () => {
   return clipboard.readText();
 });
 
+ipcMain.handle("zani:get-prefs", () => {
+  return readState().prefs || null;
+});
+
+ipcMain.handle("zani:save-prefs", (_event, prefs) => {
+  if (prefs && typeof prefs === "object") {
+    writeState({ prefs });
+    return true;
+  }
+  return false;
+});
+
 async function start() {
   projectPath = defaultProject();
   buildMenu();
