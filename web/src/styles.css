@@ -55,7 +55,7 @@
   --chrome-bg: rgba(13, 15, 20, 0.78);
   --card-bg: linear-gradient(180deg, #11141a, #0b0d11);
   --head-bg: linear-gradient(180deg, #14171e, #101319);
-  --pane-head-h: 32px;
+  --pane-head-h: 34px;
   --bar-h: 50px;
   --pane-gap: 8px;
   --pane-radius: 12px;
@@ -449,10 +449,10 @@ body.sidebar-resizing .sidebar-resizer::after {
 .agent-card {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 10px;
   flex: 1;
   min-width: 0;
-  padding: 7px 8px;
+  padding: 6px 8px;
   border: 1px solid transparent;
   border-radius: var(--r-md);
   background: transparent;
@@ -475,14 +475,14 @@ body.sidebar-resizing .sidebar-resizer::after {
 }
 
 .agent-avatar {
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
   display: grid;
   place-items: center;
   overflow: hidden;
-  border-radius: 10px;
-  font-size: 14.5px;
+  border-radius: 12px;
+  font-size: 17px;
   font-weight: 650;
 }
 
@@ -785,22 +785,22 @@ body.sidebar-resizing .sidebar-resizer::after {
 }
 
 .sidebar.is-collapsed .agent-row {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   flex-shrink: 0;
   justify-content: center;
 }
 
 .sidebar.is-collapsed .agent-card {
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   justify-content: center;
   padding: 0;
 }
 
 .sidebar.is-collapsed .agent-avatar {
-  width: 38px;
-  height: 38px;
+  width: 44px;
+  height: 44px;
 }
 
 .sidebar.is-collapsed .sidebar-foot {
@@ -1285,14 +1285,14 @@ body.sidebar-resizing .sidebar-resizer::after {
 .session-avatar {
   display: grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
   overflow: hidden;
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--signal-soft);
   color: var(--signal);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
 }
 
@@ -2872,11 +2872,11 @@ body.sidebar-resizing .sidebar-resizer::after {
 }
 
 .pane-agent-item .agent-avatar {
-  width: 36px;
-  height: 36px;
+  width: 42px;
+  height: 42px;
   flex-shrink: 0;
-  border-radius: 9px;
-  font-size: 14px;
+  border-radius: 11px;
+  font-size: 16px;
 }
 
 .pane-agent-meta {
@@ -3124,9 +3124,10 @@ body.sidebar-resizing .sidebar-resizer::after {
 }
 
 .ws-agent-row .agent-avatar {
-  width: 34px;
-  height: 34px;
-  font-size: 13px;
+  width: 40px;
+  height: 40px;
+  font-size: 15px;
+  border-radius: 10px;
 }
 
 
@@ -3410,7 +3411,7 @@ html[data-density="compact"] {
 }
 
 html[data-density="balanced"] {
-  --pane-head-h: 32px;
+  --pane-head-h: 34px;
   --bar-h: 50px;
   --pane-gap: 8px;
 }
