@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
 
-from core.platform.agents_store import logo_media_type, resolve_logo
+from core.platform.agents_store import resolve_logo
 from core.platform.workspaces_store import (
     create_workspace_folder,
     create_workspace,
@@ -19,6 +18,7 @@ from core.platform.workspaces_store import (
     update_workspace_folder,
 )
 from core.web.deps import get_pool, get_project
+from core.web.logo_response import logo_response
 from core.web.pty_pool import PtyPool
 from core.web.schemas import (
     WorkspaceCreate,
@@ -98,7 +98,11 @@ def create(body: WorkspaceCreate, project: str = Depends(get_project)):
 
 
 @router.get("/{workspace_id}/logo")
-def workspace_logo(workspace_id: str, project: str = Depends(get_project)):
+def workspace_logo(
+    workspace_id: str,
+    still: bool = False,
+    project: str = Depends(get_project),
+):
     workspace = get_workspace(project, workspace_id)
     if workspace is None or not (workspace.logo_path or "").strip():
         raise HTTPException(404, "Logo not found")
@@ -106,11 +110,7 @@ def workspace_logo(workspace_id: str, project: str = Depends(get_project)):
         path = resolve_logo(project, workspace.logo_path)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
-    return FileResponse(
-        path,
-        media_type=logo_media_type(path),
-        headers={"Cache-Control": "no-store"},
-    )
+    return logo_response(path, still=still)
 
 
 @router.patch("/{workspace_id}", response_model=WorkspaceOut)

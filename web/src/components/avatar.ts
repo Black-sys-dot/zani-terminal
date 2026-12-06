@@ -1,6 +1,7 @@
 import type { Agent, Workspace } from "../api";
 import { el } from "../dom";
 import { avatarTone, logoUrl, nameInitials, workspaceLogoUrl } from "../format";
+import { setLogoSrc } from "../logo-motion";
 import { getWorkspaceIconSvg } from "../workspace-icons";
 
 export function fillAvatar(avatar: HTMLElement, agent: Agent): void {
@@ -15,7 +16,7 @@ export function fillAvatar(avatar: HTMLElement, agent: Agent): void {
   image.onerror = () => {
     avatar.textContent = letter;
   };
-  image.src = logoUrl(agent.id, agent.logo_path);
+  setLogoSrc(image, logoUrl(agent.id, agent.logo_path));
   avatar.replaceChildren(image);
 }
 
@@ -63,7 +64,7 @@ export function fillWorkspaceAvatar(avatar: HTMLElement, workspace: Workspace): 
       avatar.replaceChildren();
       renderWorkspaceBadge(avatar, workspace.icon, initials);
     };
-    image.src = workspaceLogoUrl(workspace.id, workspace.logo_path);
+    setLogoSrc(image, workspaceLogoUrl(workspace.id, workspace.logo_path));
     avatar.append(image);
     return;
   }

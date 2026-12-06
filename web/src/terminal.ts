@@ -4,6 +4,7 @@ import { Terminal } from "xterm";
 import type { Agent } from "./api";
 import { el } from "./dom";
 import { logoUrl, shortenPath, statusLabel } from "./format";
+import { setLogoSrc } from "./logo-motion";
 import { icons } from "./icons";
 import { openExternalUrl, readClipboard, writeClipboard } from "./platform";
 import type { Connection, PaneSession } from "./state";
@@ -284,7 +285,7 @@ export class SessionTerminal {
     if (agent?.logo_path) {
       const image = new Image();
       image.alt = "";
-      image.src = logoUrl(agent.id, agent.logo_path);
+      setLogoSrc(image, logoUrl(agent.id, agent.logo_path));
       image.onerror = () => {
         this.avatar.textContent = (name.charAt(0) || "?").toUpperCase();
       };
