@@ -190,9 +190,11 @@ export class SessionTerminal {
         return true; // No selection: let Ctrl+C send SIGINT to process
       }
 
-      // Paste: Ctrl+Shift+V, Ctrl+V, or Cmd+V
+      // Paste: Ctrl+Shift+V, Ctrl+V, or Cmd+V. Returning false only stops xterm
+      // from turning the key into ^V; the browser's native paste still fires on
+      // xterm's textarea and xterm's own paste handler sends it (with bracketed
+      // paste). Reading the clipboard here as well would paste the text twice.
       if (isCtrlOrCmd && key === "v") {
-        void this.pasteFromClipboard();
         return false;
       }
 
@@ -463,8 +465,10 @@ export class SessionTerminal {
   private async pasteFromClipboard(): Promise<void> {
     try {
       const text = await readClipboard();
+      // term.paste() goes through onData like a native paste, applying
+      // bracketed-paste markers and newline normalisation the agent CLI expects.
       if (text) {
-        this.send(text);
+        this.term.paste(text);
       }
     } catch {
       /* ignore read errors */
