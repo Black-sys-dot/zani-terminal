@@ -3,19 +3,18 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
 
 from core.platform.agents_store import (
     ZANI_BUILTIN_ID,
     add_agent,
     get_agent,
     load_agents,
-    logo_media_type,
     remove_agent,
     resolve_logo,
     update_agent,
 )
 from core.web.deps import get_project
+from core.web.logo_response import logo_response
 from core.web.schemas import AgentCreate, AgentOut, AgentUpdate
 
 router = APIRouter(prefix="/api/agents", tags=["agents"])
@@ -53,7 +52,11 @@ def edit_agent(agent_id: str, body: AgentUpdate, project: str = Depends(get_proj
 
 
 @router.get("/{agent_id}/logo")
-def agent_logo(agent_id: str, project: str = Depends(get_project)):
+def agent_logo(
+    agent_id: str,
+    still: bool = False,
+    project: str = Depends(get_project),
+):
     agent = get_agent(project, agent_id)
     if agent is None or not (agent.logo_path or "").strip():
         raise HTTPException(404, "Logo not found")
@@ -61,11 +64,7 @@ def agent_logo(agent_id: str, project: str = Depends(get_project)):
         path = resolve_logo(project, agent.logo_path)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
-    return FileResponse(
-        path,
-        media_type=logo_media_type(path),
-        headers={"Cache-Control": "no-store"},
-    )
+    return logo_response(path, still=still)
 
 
 @router.delete("/{agent_id}")
