@@ -6,7 +6,7 @@ import { el } from "./dom";
 import { logoUrl, shortenPath, statusLabel } from "./format";
 import { setLogoSrc } from "./logo-motion";
 import { icons } from "./icons";
-import { openExternalUrl, readClipboard, readClipboardFiles, writeClipboard } from "./platform";
+import { nativePaste, openExternalUrl, pastedFilePaths, readClipboard, writeClipboard } from "./platform";
 import type { Connection, PaneSession } from "./state";
 import { createTerminalLinkProvider } from "./terminal-links";
 
@@ -202,16 +202,20 @@ export class SessionTerminal {
       return true;
     });
 
-    // Native paste only carries text. When the clipboard holds an image or
-    // copied files instead, take over before xterm (capture phase) and paste
-    // their paths, which agent CLIs turn into attachments.
+    // xterm's own paste handler only takes text. When the paste carries an
+    // image or copied files instead, take over before xterm (capture phase)
+    // and paste their paths, which agent CLIs turn into attachments. Files
+    // must be read from the event now: the DataTransfer empties afterwards.
     this.body.addEventListener(
       "paste",
       (event: ClipboardEvent) => {
-        if (event.clipboardData?.getData("text/plain")) return; // xterm pastes text
+        const data = event.clipboardData;
+        if (!data || data.getData("text/plain")) return; // xterm pastes text
+        const files = Array.from(data.files);
+        if (!files.length) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        void this.pasteAttachment(event.clipboardData);
+        void this.pasteFiles(files);
       },
       true,
     );
@@ -477,35 +481,35 @@ export class SessionTerminal {
     if (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN) ws.close();
   }
 
+  /** Context-menu / middle-click paste. */
   private async pasteFromClipboard(): Promise<void> {
+    // In the app, run a real native paste into xterm's textarea so text,
+    // files and images take exactly the same route as Ctrl+V.
+    this.term.focus();
+    if (await nativePaste()) return;
     try {
       const text = await readClipboard();
-      // term.paste() goes through onData like a native paste, applying
-      // bracketed-paste markers and newline normalisation the agent CLI expects.
-      if (text) {
-        this.term.paste(text);
-        return;
-      }
+      // term.paste() applies bracketed paste and newline normalisation.
+      if (text) this.term.paste(text);
     } catch {
-      /* fall through to non-text content */
+      /* ignore read errors */
     }
-    await this.pasteAttachment(null);
   }
 
-  /** Paste an image or copied files from the clipboard as attachable paths. */
-  private async pasteAttachment(data: DataTransfer | null): Promise<void> {
-    const files = await readClipboardFiles();
-    if (files === null) {
-      // Plain browser: no file paths available. Send ^V so agents that read
-      // the clipboard themselves (Claude Code, Codex) can attach the image.
-      if (data && Array.from(data.items).some((item) => item.kind === "file")) this.send("\x16");
+  /** Paste copied files or images as paths the agent CLI can attach. */
+  private async pasteFiles(files: File[]): Promise<void> {
+    const paths = await pastedFilePaths(files);
+    if (paths === null) {
+      // Plain browser: no paths available. Send ^V so agents that read the
+      // clipboard themselves (Claude Code, Codex) can attach the image.
+      this.send("\x16");
       return;
     }
-    if (!files.length) {
-      this.actions.onToast("Nothing to paste", "info");
+    if (!paths.length) {
+      this.actions.onToast("Could not paste that clipboard item", "error");
       return;
     }
-    this.term.paste(`${files.map(shellQuote).join(" ")} `);
+    this.term.paste(`${paths.map(shellQuote).join(" ")} `);
   }
 
   private openContextMenu(x: number, y: number): void {

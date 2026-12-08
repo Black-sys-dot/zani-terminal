@@ -15,7 +15,9 @@ export type ZaniNativeBridge = {
   openExternal?: (url: string) => Promise<boolean>;
   writeClipboard?: (text: string) => Promise<boolean>;
   readClipboard?: () => Promise<string>;
-  readClipboardFiles?: () => Promise<string[]>;
+  paste?: () => Promise<boolean>;
+  pathForFile?: (file: File) => string;
+  savePasteImage?: (data: ArrayBuffer, type: string) => Promise<string | null>;
   getPrefs?: () => Promise<unknown>;
   savePrefs?: (prefs: unknown) => Promise<boolean>;
   info: () => Promise<NativeInfo>;
@@ -74,19 +76,39 @@ export async function readClipboard(): Promise<string> {
   }
 }
 
-/**
- * Non-text clipboard content as file paths (copied files, or a copied image
- * saved to a temp PNG). Returns null when there is no native bridge (plain
- * browser), [] when the clipboard holds nothing attachable.
- */
-export async function readClipboardFiles(): Promise<string[] | null> {
-  if (!native?.readClipboardFiles) return null;
+/** Run a native paste into the focused element. False when unavailable. */
+export async function nativePaste(): Promise<boolean> {
+  if (!native?.paste) return false;
   try {
-    const files = await native.readClipboardFiles();
-    return Array.isArray(files) ? files.filter((f) => typeof f === "string" && f) : [];
+    return Boolean(await native.paste());
   } catch {
-    return [];
+    return false;
   }
+}
+
+/**
+ * Paths an agent CLI can attach for files from a paste event: the file's own
+ * path when it exists on disk, otherwise (an image copied straight to the
+ * clipboard) a private temp copy. Null without the native bridge.
+ */
+export async function pastedFilePaths(files: File[]): Promise<string[] | null> {
+  if (!native?.pathForFile || !native.savePasteImage) return null;
+  const paths: string[] = [];
+  for (const file of files) {
+    const onDisk = native.pathForFile(file);
+    if (onDisk) {
+      paths.push(onDisk);
+      continue;
+    }
+    if (!file.type.startsWith("image/")) continue;
+    try {
+      const saved = await native.savePasteImage(await file.arrayBuffer(), file.type);
+      if (saved) paths.push(saved);
+    } catch {
+      /* skip this file */
+    }
+  }
+  return paths;
 }
 
 export async function pickNativeFolder(current?: string): Promise<string | null> {
