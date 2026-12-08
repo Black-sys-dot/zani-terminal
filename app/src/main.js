@@ -6,6 +6,7 @@ const fs = require("fs");
 const net = require("net");
 const os = require("os");
 const path = require("path");
+const { fileURLToPath } = require("url");
 
 const APP_NAME = "Zani Harness";
 
@@ -724,6 +725,66 @@ ipcMain.handle("zani:write-clipboard", (_event, text) => {
 
 ipcMain.handle("zani:read-clipboard", () => {
   return clipboard.readText();
+});
+
+// Clipboard content that is not text, as file paths an agent CLI can attach.
+// Copied files (file manager) give their own paths; a copied image (screenshot,
+// browser "Copy image") is written to a private temp PNG. Pasting the path is
+// what lets Claude Code, Codex and friends attach the image.
+const PASTE_DIR = path.join(os.tmpdir(), `zani-paste-${process.getuid ? process.getuid() : "user"}`);
+const PASTE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function clipboardFilePaths() {
+  const formats = clipboard.availableFormats();
+  let list = "";
+  if (formats.includes("text/uri-list")) {
+    list = clipboard.read("text/uri-list");
+  } else if (formats.includes("x-special/gnome-copied-files")) {
+    list = clipboard.readBuffer("x-special/gnome-copied-files").toString("utf8");
+  }
+  const paths = [];
+  for (const line of list.split(/\r?\n/)) {
+    const uri = line.trim();
+    if (!uri.startsWith("file://")) continue;
+    try {
+      paths.push(fileURLToPath(uri));
+    } catch {
+      /* skip malformed entries */
+    }
+  }
+  return paths;
+}
+
+async function prunePasteDir() {
+  let names = [];
+  try {
+    names = await fs.promises.readdir(PASTE_DIR);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - PASTE_MAX_AGE_MS;
+  for (const name of names) {
+    const file = path.join(PASTE_DIR, name);
+    try {
+      const stat = await fs.promises.stat(file);
+      if (stat.isFile() && stat.mtimeMs < cutoff) await fs.promises.unlink(file);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+ipcMain.handle("zani:read-clipboard-files", async () => {
+  const files = clipboardFilePaths();
+  if (files.length) return files;
+  const image = clipboard.readImage();
+  if (image.isEmpty()) return [];
+  await fs.promises.mkdir(PASTE_DIR, { recursive: true, mode: 0o700 });
+  void prunePasteDir();
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..*$/, "");
+  const file = path.join(PASTE_DIR, `paste-${stamp}-${process.hrtime.bigint() % 100000n}.png`);
+  await fs.promises.writeFile(file, image.toPNG(), { mode: 0o600 });
+  return [file];
 });
 
 ipcMain.handle("zani:get-prefs", () => {

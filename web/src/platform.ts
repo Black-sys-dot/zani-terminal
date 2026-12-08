@@ -15,6 +15,7 @@ export type ZaniNativeBridge = {
   openExternal?: (url: string) => Promise<boolean>;
   writeClipboard?: (text: string) => Promise<boolean>;
   readClipboard?: () => Promise<string>;
+  readClipboardFiles?: () => Promise<string[]>;
   getPrefs?: () => Promise<unknown>;
   savePrefs?: (prefs: unknown) => Promise<boolean>;
   info: () => Promise<NativeInfo>;
@@ -70,6 +71,21 @@ export async function readClipboard(): Promise<string> {
     return await navigator.clipboard.readText();
   } catch {
     return "";
+  }
+}
+
+/**
+ * Non-text clipboard content as file paths (copied files, or a copied image
+ * saved to a temp PNG). Returns null when there is no native bridge (plain
+ * browser), [] when the clipboard holds nothing attachable.
+ */
+export async function readClipboardFiles(): Promise<string[] | null> {
+  if (!native?.readClipboardFiles) return null;
+  try {
+    const files = await native.readClipboardFiles();
+    return Array.isArray(files) ? files.filter((f) => typeof f === "string" && f) : [];
+  } catch {
+    return [];
   }
 }
 

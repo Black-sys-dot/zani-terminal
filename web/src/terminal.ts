@@ -6,7 +6,7 @@ import { el } from "./dom";
 import { logoUrl, shortenPath, statusLabel } from "./format";
 import { setLogoSrc } from "./logo-motion";
 import { icons } from "./icons";
-import { openExternalUrl, readClipboard, writeClipboard } from "./platform";
+import { openExternalUrl, readClipboard, readClipboardFiles, writeClipboard } from "./platform";
 import type { Connection, PaneSession } from "./state";
 import { createTerminalLinkProvider } from "./terminal-links";
 
@@ -201,6 +201,20 @@ export class SessionTerminal {
 
       return true;
     });
+
+    // Native paste only carries text. When the clipboard holds an image or
+    // copied files instead, take over before xterm (capture phase) and paste
+    // their paths, which agent CLIs turn into attachments.
+    this.body.addEventListener(
+      "paste",
+      (event: ClipboardEvent) => {
+        if (event.clipboardData?.getData("text/plain")) return; // xterm pastes text
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void this.pasteAttachment(event.clipboardData);
+      },
+      true,
+    );
 
     // Right-click context menu in terminal
     this.body.addEventListener("contextmenu", (event: MouseEvent) => {
@@ -470,10 +484,28 @@ export class SessionTerminal {
       // bracketed-paste markers and newline normalisation the agent CLI expects.
       if (text) {
         this.term.paste(text);
+        return;
       }
     } catch {
-      /* ignore read errors */
+      /* fall through to non-text content */
     }
+    await this.pasteAttachment(null);
+  }
+
+  /** Paste an image or copied files from the clipboard as attachable paths. */
+  private async pasteAttachment(data: DataTransfer | null): Promise<void> {
+    const files = await readClipboardFiles();
+    if (files === null) {
+      // Plain browser: no file paths available. Send ^V so agents that read
+      // the clipboard themselves (Claude Code, Codex) can attach the image.
+      if (data && Array.from(data.items).some((item) => item.kind === "file")) this.send("\x16");
+      return;
+    }
+    if (!files.length) {
+      this.actions.onToast("Nothing to paste", "info");
+      return;
+    }
+    this.term.paste(`${files.map(shellQuote).join(" ")} `);
   }
 
   private openContextMenu(x: number, y: number): void {
@@ -576,4 +608,9 @@ export class SessionTerminal {
     const ok = await writeClipboard(text);
     this.actions.onToast(ok ? "Terminal copied" : "Could not copy terminal", ok ? "success" : "error");
   }
+}
+
+/** Quote a path the way terminals do for drag-and-drop, only when needed. */
+function shellQuote(path: string): string {
+  return /^[\w@%+=:,./-]+$/.test(path) ? path : `'${path.replace(/'/g, "'\\''")}'`;
 }
