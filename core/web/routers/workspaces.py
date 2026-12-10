@@ -91,6 +91,7 @@ def create(body: WorkspaceCreate, project: str = Depends(get_project)):
             icon=body.icon,
             logo_path=body.logo_path,
             folder_id=body.folder_id,
+            emblem=body.emblem,
         )
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -130,6 +131,7 @@ def patch_workspace(
             body.icon,
             body.logo_path,
             body.folder_id,
+            body.emblem,
         )
     ):
         raise HTTPException(400, "No workspace changes supplied")
@@ -145,6 +147,7 @@ def patch_workspace(
             icon=body.icon,
             logo_path=body.logo_path,
             folder_id=body.folder_id,
+            emblem=body.emblem,
         )
     except KeyError as exc:
         raise HTTPException(404, "Workspace not found") from exc
