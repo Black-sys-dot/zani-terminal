@@ -1,18 +1,214 @@
 #!/usr/bin/env bash
-# Zani Terminal Linux Launcher
+# Zani launcher: Harness orchestrator on the host; built-in TUI in Docker.
+# `zani` / `zani platform` — host Python (spawns external terminals).
+# `zani tui` — container with the current directory mounted as /workspace.
 
-# Get the absolute path of the directory containing this script (resolving symlinks)
-SCRIPT_PATH=$(readlink -f "${BASH_SOURCE[0]}")
-SRC_DIR=$(dirname "$SCRIPT_PATH")
+set -euo pipefail
 
-# Check for a virtual environment in the script's directory
-if [ -d "$SRC_DIR/.venv" ]; then
-    PYTHON_BIN="$SRC_DIR/.venv/bin/python3"
-elif [ -d "$SRC_DIR/venv" ]; then
-    PYTHON_BIN="$SRC_DIR/venv/bin/python3"
-else
-    PYTHON_BIN="python3"
-fi
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+ZANI_ROOT="$(dirname "$SCRIPT_PATH")"
+IMAGE="${ZANI_IMAGE:-zani-terminal:latest}"
 
-# Run the python script, passing all arguments
-exec "$PYTHON_BIN" "$SRC_DIR/zani.py" "$@"
+usage() {
+  cat <<EOF
+Zani Terminal (Docker)
+
+Usage:
+  zani              Zani Harness web app (http://127.0.0.1:8787)
+  zani web          Same; add --open to launch browser
+  zani tui          Built-in Zani agent TUI harness
+  zani harness …    List / run / doctor third-party CLI harnesses
+  zani build        Rebuild the local Docker image
+  zani install      Symlink zani into ~/.local/bin (run once)
+  zani help         Show this help
+
+First \`zani tui\` builds ${IMAGE} from:
+  ${ZANI_ROOT}
+
+Harness: host-only (needs a local venv — see below). TUI: Docker. API keys in
+project .zani.env and/or OPENROUTER_KEY / GOOGLE_API_KEY. Install once:
+  cd ${ZANI_ROOT} && python3 -m venv .venv && .venv/bin/pip install -e .
+
+Docker + TaS: \`zani tui\` uses Pulse over TCP port 4713 by default (host must load
+  module-native-protocol-tcp). Override: ZANI_PULSE_TCP=4713 or PULSE_SERVER=tcp:...
+  Unix socket only if ZANI_PULSE_UNIX=1.
+EOF
+}
+
+require_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "error: docker is not installed or not on PATH." >&2
+    exit 1
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    echo "error: docker daemon is not running (start Docker and retry)." >&2
+    exit 1
+  fi
+}
+
+ensure_image() {
+  if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    if ! docker run --rm --entrypoint python3 "$IMAGE" -c "import core.themes" >/dev/null 2>&1; then
+      echo "==> Image ${IMAGE} is outdated (missing packages); rebuilding..."
+      docker build -t "$IMAGE" "$ZANI_ROOT"
+    fi
+    return 0
+  fi
+  echo "==> No local image ${IMAGE}; building (one-time, may take a few minutes)..."
+  docker build -t "$IMAGE" "$ZANI_ROOT"
+}
+
+run_build() {
+  require_docker
+  docker build -t "$IMAGE" "$ZANI_ROOT"
+}
+
+host_python() {
+  if [[ -x "${ZANI_ROOT}/.venv/bin/python" ]]; then
+    printf '%s\n' "${ZANI_ROOT}/.venv/bin/python"
+    return 0
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    printf '%s\n' python3
+    return 0
+  fi
+  echo "error: python3 not found." >&2
+  echo "  cd ${ZANI_ROOT} && python3 -m venv .venv && .venv/bin/pip install -e ." >&2
+  exit 1
+}
+
+ensure_host_deps() {
+  local py="$1"
+  if ! PYTHONPATH="${ZANI_ROOT}${PYTHONPATH:+:$PYTHONPATH}" "$py" -c "import fastapi, core.web.app" 2>/dev/null; then
+    echo "error: Zani web dependencies missing (run on the host, not in Docker)." >&2
+    echo "  cd ${ZANI_ROOT} && python3 -m venv .venv && .venv/bin/pip install -e '.[web]'" >&2
+    exit 1
+  fi
+}
+
+run_web_host() {
+  local py
+  py="$(host_python)"
+  ensure_host_deps "$py"
+  export PYTHONPATH="${ZANI_ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+  exec "$py" "${ZANI_ROOT}/zani.py" web "$@"
+}
+
+run_harness_host() {
+  local py
+  py="$(host_python)"
+  ensure_host_deps "$py"
+  export PYTHONPATH="${ZANI_ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+  exec "$py" "${ZANI_ROOT}/zani.py" harness "$@"
+}
+
+run_container() {
+  require_docker
+  ensure_image
+
+  local uid gid
+  uid="$(id -u)"
+  gid="$(id -g)"
+
+  local -a run_args=(
+    run -it --rm --init
+    --user "${uid}:${gid}"
+    -e "TERM=${TERM:-xterm-256color}"
+    -e OPENROUTER_KEY
+    -e GOOGLE_API_KEY
+    -v "${PWD}:/workspace"
+    -w /workspace
+  )
+
+  if [[ -f "${ZANI_ROOT}/.env" ]]; then
+    run_args+=(-v "${ZANI_ROOT}/.env:/app/.env:ro")
+  fi
+
+  # TaS in Docker: unix Pulse socket almost always → "connection refused". Default TCP (your working fix).
+  local pulse_tcp="${ZANI_PULSE_TCP:-}"
+  if [[ -z "$pulse_tcp" ]] && [[ -z "${PULSE_SERVER:-}" ]]; then
+    if [[ -f "${ZANI_ROOT}/.env" ]]; then
+      pulse_tcp="$(grep -E '^ZANI_PULSE_TCP=' "${ZANI_ROOT}/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d ' \"' || true)"
+    fi
+    if [[ -z "$pulse_tcp" ]] && [[ -f "${PWD}/.zani.env" ]]; then
+      pulse_tcp="$(grep -E '^ZANI_PULSE_TCP=' "${PWD}/.zani.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d ' \"' || true)"
+    fi
+  fi
+
+  if [[ -n "${PULSE_SERVER:-}" ]]; then
+    run_args+=(-e "PULSE_SERVER=${PULSE_SERVER}")
+    if [[ "${PULSE_SERVER}" == tcp:* ]]; then
+      run_args+=(--add-host=host.docker.internal:host-gateway)
+    fi
+  elif [[ "${ZANI_PULSE_UNIX:-}" == 1 ]]; then
+    local pulse_sock="/run/user/${uid}/pulse/native"
+    if [[ -S "$pulse_sock" ]]; then
+      run_args+=(-e "PULSE_SERVER=unix:${pulse_sock}")
+      run_args+=(-e "XDG_RUNTIME_DIR=/run/user/${uid}")
+      run_args+=(-v "/run/user/${uid}:/run/user/${uid}:ro")
+    fi
+  else
+    run_args+=(--add-host=host.docker.internal:host-gateway)
+    run_args+=(-e "PULSE_SERVER=tcp:host.docker.internal:${pulse_tcp:-4713}")
+  fi
+  if getent group audio >/dev/null 2>&1; then
+    run_args+=(--group-add "$(getent group audio | cut -d: -f3)")
+  fi
+
+  # Keep container code in sync with the checkout that owns this launcher (no rebuild per edit).
+  local pkg="/usr/local/lib/python3.12/site-packages"
+  run_args+=(
+    -v "${ZANI_ROOT}/core:${pkg}/core:ro"
+    -v "${ZANI_ROOT}/config:${pkg}/config:ro"
+    -v "${ZANI_ROOT}/zani.py:${pkg}/zani.py:ro"
+  )
+
+  run_args+=("$IMAGE" "$@")
+
+  exec docker "${run_args[@]}"
+}
+
+run_tui() {
+  run_container tui "$@"
+}
+
+main() {
+  local cmd="${1:-}"
+  case "$cmd" in
+    help|-h|--help)
+      usage
+      ;;
+    build)
+      shift
+      run_build "$@"
+      ;;
+    install)
+      shift
+      local py
+      py="$(host_python)"
+      export PYTHONPATH="${ZANI_ROOT}${PYTHONPATH:+:$PYTHONPATH}"
+      exec "$py" "${ZANI_ROOT}/zani.py" install "$@"
+      ;;
+    tui)
+      shift
+      run_tui "$@"
+      ;;
+    platform|web)
+      shift
+      run_web_host "$@"
+      ;;
+    harness)
+      shift
+      run_harness_host "$@"
+      ;;
+    "")
+      run_web_host --open
+      ;;
+    *)
+      echo "error: unknown command '$cmd' (try: zani, zani tui, zani harness list)" >&2
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"

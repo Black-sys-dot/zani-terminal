@@ -1,0 +1,72 @@
+{
+  "name": "zani-harness-app",
+  "productName": "Zani Harness",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Desktop harness for running CLI agents in a terminal",
+  "main": "src/main.js",
+  "homepage": "https://github.com/Black-sys-dot/zani-terminal",
+  "author": {
+    "name": "Sarvam Tarapure",
+    "email": "sarvamtarapure468@gmail.com"
+  },
+  "license": "UNLICENSED",
+  "desktopName": "zani-harness",
+  "scripts": {
+    "start": "electron .",
+    "start:dev": "ZANI_APP_DEV=1 electron .",
+    "build:backend": "../.venv/bin/python scripts/build_backend.py",
+    "dist:dir": "electron-builder --dir",
+    "dist:linux": "electron-builder --linux AppImage",
+    "dist:deb": "electron-builder --linux deb",
+    "dist": "electron-builder --linux AppImage"
+  },
+  "build": {
+    "appId": "com.zani.harness",
+    "productName": "Zani Harness",
+    "artifactName": "zani-harness-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "release",
+      "buildResources": "resources"
+    },
+    "files": [
+      "src/**/*",
+      "resources/icon.png",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "backend/bin/zani-backend",
+        "to": "backend"
+      }
+    ],
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "category": "Development",
+      "icon": "resources/icon.png",
+      "synopsis": "Run and manage CLI agents in a desktop terminal harness",
+      "maintainer": "Sarvam Tarapure <sarvamtarapure468@gmail.com>",
+      "syncDesktopName": true
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "resources/icon.png",
+      "category": "public.app-category.developer-tools"
+    },
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "resources/icon.png"
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.2.2",
+    "electron-builder": "^26.18.0"
+  }
+}
