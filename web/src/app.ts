@@ -4,6 +4,12 @@ import { fillWorkspaceAvatar } from "./components/avatar";
 import { CommandPalette, type PaletteItem } from "./components/command-palette";
 import { FormDialog } from "./components/dialog";
 import { GuildRail } from "./components/guild-rail";
+import {
+  MissionControl,
+  type MCPane,
+  type MCStatus,
+  type MCWorkspace,
+} from "./components/mission-control";
 import { PaneAgentDialog } from "./components/pane-agent-dialog";
 import { SettingsDialog } from "./components/settings-dialog";
 import { Toaster } from "./components/toast";
@@ -35,6 +41,7 @@ import { SessionTerminal } from "./terminal";
 import {
   THEMES,
   THEME_FAMILIES,
+  UI_THEMES,
   applyPreferences,
   getThemeSpec,
   loadPreferences,
@@ -249,8 +256,9 @@ function buildHelpDialog(): HTMLDialogElement {
   const rows: Array<[string[], string]> = [
     [[shortcutLabel("Cmd"), "↵"], "Create a new workspace"],
     [["Ctrl", "Shift", "K"], "Open command palette"],
-    [["Ctrl", ","], "Open Appearance & Settings"],
+    [["Ctrl", ","], "Open Settings"],
     [["Ctrl", "Shift", "Z"], "Toggle Zen mode"],
+    [["Ctrl", "Shift", "B"], "Mission Control: board ↔ terminals"],
     [["Ctrl", "Tab"], "Next workspace"],
     [["Ctrl", "Shift", "Tab"], "Previous workspace"],
     [["Alt", "1–9"], "Jump to a workspace"],
@@ -307,6 +315,15 @@ class HarnessApp {
   private readonly settingsDialog: SettingsDialog;
   private readonly commandPalette: CommandPalette;
   private readonly helpDialog: HTMLDialogElement;
+  private readonly mission: MissionControl;
+  /** Mission Control: board (true) or a workspace's terminals (false). */
+  private boardOpen = true;
+  private boardTimer: number | null = null;
+  private missionFrame: number | null = null;
+  /** Pane the board maximised when opening it, restored on return. */
+  private boardMaximized: { workspaceId: string; index: number } | null = null;
+  /** session id -> when its output was last on screen (Mission Control badges). */
+  private readonly seenAt = new Map<string, number>();
 
   private readonly shell: HTMLElement;
   private readonly guildRailEl: HTMLElement;
@@ -486,6 +503,35 @@ class HarnessApp {
     });
     this.commandPalette = new CommandPalette();
     this.helpDialog = buildHelpDialog();
+    this.mission = new MissionControl({
+      onShowBoard: () => this.setBoardOpen(true),
+      onOpenWorkspace: (id) => {
+        this.setBoardOpen(false);
+        this.openWorkspace(id);
+      },
+      onOpenPane: (id, index) => this.openPaneFromBoard(id, index),
+      onStartPane: (id, index) => this.startPaneFromBoard(id, index),
+      onStartWorkspace: (id) => {
+        const workspace = this.store.get().workspaces.find((item) => item.id === id);
+        if (workspace) void this.startWorkspace(workspace);
+      },
+      onStopWorkspace: (id) => void this.confirmStopFromBoard(id),
+      onStopPane: (id, index) => {
+        const runtime = this.workspaceViews.get(id);
+        if (runtime) this.stopPane(runtime, index);
+      },
+      onRestartPane: (id, index) => {
+        const runtime = this.workspaceViews.get(id);
+        if (runtime) void this.restartPane(runtime, index);
+      },
+      onNewWorkspace: () => void this.openWorkspaceDialog(),
+      onPalette: () => this.openCommandPalette(),
+      onSettings: () => this.openSettings(),
+    });
+    const main = must<HTMLElement>(root, ".main");
+    main.prepend(this.mission.bar);
+    this.stage.after(this.mission.board);
+    this.mission.bar.after(this.mission.dock);
     document.body.append(
       this.agentDialog.element,
       this.cwdDialog.element,
@@ -522,6 +568,7 @@ class HarnessApp {
 
     this.store.subscribe((state) => this.render(state));
     this.render(this.store.get());
+    this.syncUiTheme();
     installShortcuts({
       launch: () => void this.openWorkspaceDialog(),
       cycle: (delta) => this.cycleWorkspace(delta),
@@ -530,6 +577,14 @@ class HarnessApp {
       palette: () => this.openCommandPalette(),
       settings: () => this.openSettings(),
       zen: () => this.toggleZenMode(),
+      board: () => {
+        if (this.isMission()) this.setBoardOpen(!this.boardOpen);
+      },
+      find: () => {
+        if (!this.isMission() || !this.boardOpen) return false;
+        this.mission.focusSearch();
+        return true;
+      },
     });
 
     document.addEventListener("click", (event) => {
@@ -556,6 +611,7 @@ class HarnessApp {
       this.syncZenUI();
       this.renderHeroThemes();
       this.settingsDialog.syncExternal(this.prefs, this.store.get().settings.global_cwd);
+      this.syncUiTheme();
     }
     this.packaged = info?.packaged ?? false;
     this.channel = info?.channel || "production";
@@ -613,8 +669,9 @@ class HarnessApp {
     if (selected) writeStorage(LS_AGENT, selected);
     if (active) {
       writeStorage(LS_WORKSPACE, active);
-      this.openWorkspace(active);
+      this.openWorkspace(active, { keepBoard: true });
     }
+    this.syncUiTheme();
   }
 
   private bindEvents(): void {
@@ -965,6 +1022,7 @@ class HarnessApp {
       runtime.grid.hidden = workspaceId !== state.activeWorkspaceId;
     }
     if (active) this.renderWorkspaceBar(state);
+    this.scheduleMission();
   }
 
   private renderWorkspaceBar(state: State): void {
@@ -975,7 +1033,7 @@ class HarnessApp {
     const count = this.runningCounts(state.workspaces).get(workspace.id) ?? 0;
     const runtime = this.workspaceViews.get(workspace.id);
     const busy = runtime?.starting ?? false;
-    const avatarKey = `${workspace.id}:${workspace.name}:${workspace.icon}:${workspace.logo_path}`;
+    const avatarKey = `${workspace.id}:${workspace.name}:${workspace.icon}:${workspace.logo_path}:${workspace.emblem ?? ""}:${this.prefs.uiTheme}`;
     if (this.workspaceAvatar.dataset.key !== avatarKey) {
       this.workspaceAvatar.dataset.key = avatarKey;
       fillWorkspaceAvatar(this.workspaceAvatar, workspace);
@@ -1015,6 +1073,7 @@ class HarnessApp {
     if (state.workspaces.some((workspace) => workspace.id === state.activeWorkspaceId)) {
       this.renderWorkspaceBar(state);
     }
+    this.scheduleMission();
   }
 
   private busyWorkspaceIds(): Set<string> {
@@ -1121,10 +1180,14 @@ class HarnessApp {
     if (!paneMap.size) this.sessionsByWorkspace.delete(workspaceId);
   }
 
-  private openWorkspace(id: string): void {
+  private openWorkspace(id: string, options: { keepBoard?: boolean } = {}): void {
     const state = this.store.get();
     const workspace = state.workspaces.find((item) => item.id === id);
     if (!workspace) return;
+    // Mission Control: opening a workspace from anywhere (palette, shortcuts,
+    // a new workspace) shows it, unless the caller keeps the board up.
+    const leaveBoard = this.isMission() && this.boardOpen && !options.keepBoard;
+    if (leaveBoard) this.boardOpen = false;
     this.store.set({ activeWorkspaceId: id });
     writeStorage(LS_WORKSPACE, id);
 
@@ -1153,6 +1216,7 @@ class HarnessApp {
       runtime.panes.find((pane) => pane.terminal)?.terminal?.show(true);
     });
     document.body.classList.remove("nav-open");
+    if (leaveBoard) this.syncUiTheme();
   }
 
   private ensureWorkspaceRuntime(workspace: Workspace): WorkspaceRuntime {
@@ -1638,6 +1702,26 @@ class HarnessApp {
     this.refreshWorkspaceChrome();
   }
 
+  private stopPane(runtime: WorkspaceRuntime, index: number): void {
+    const pane = runtime.panes[index];
+    if (!pane) return;
+    const sessionId = pane.session?.session_id;
+    pane.terminal?.dispose();
+    pane.terminal = null;
+    pane.session = null;
+    pane.starting = false;
+    pane.error = undefined;
+    if (sessionId) {
+      this.busySessions.delete(sessionId);
+      void api.stopSession(sessionId).catch(() => {
+        /* already gone */
+      });
+      this.forgetPaneSession(runtime.workspace.id, index, sessionId);
+    }
+    this.renderPanePlaceholder(runtime, index);
+    this.refreshWorkspaceChrome();
+  }
+
   private async restartPane(
     runtime: WorkspaceRuntime,
     index: number,
@@ -1690,7 +1774,7 @@ class HarnessApp {
         ? remaining[0]?.id ?? null
         : state.activeWorkspaceId;
     this.store.set({ workspaces: remaining, activeWorkspaceId: next });
-    if (next) this.openWorkspace(next);
+    if (next) this.openWorkspace(next, { keepBoard: true });
     else this.render(this.store.get());
     this.toaster.show(`Deleted "${workspace.name}"`, "success");
   }
@@ -1780,6 +1864,7 @@ class HarnessApp {
         name: config.name,
         icon: config.icon,
         logo_path: config.logo_path,
+        emblem: config.emblem,
         slots: config.slots,
         panes: config.panes,
         pane_cwds: config.paneCwds,
@@ -1943,6 +2028,7 @@ class HarnessApp {
         pane_cwds: config.paneCwds,
         icon: config.icon,
         logo_path: config.logo_path,
+        emblem: config.emblem,
       });
       this.rememberCwd(config.cwd);
       const current = this.store.get();
@@ -2062,7 +2148,9 @@ class HarnessApp {
     this.editingAgent = null;
     this.agentDialog.setCopy(
       "Add agent",
-      "A display name and a command that is already on your PATH.",
+      this.isMission()
+        ? "A display name and a command that is already on your PATH. Mission Control gives it an emblem automatically."
+        : "A display name and a command that is already on your PATH.",
       "Add agent",
     );
     this.agentDialog.open({ name: "", command: "", logo_path: "" });
@@ -2070,7 +2158,11 @@ class HarnessApp {
 
   private openEditAgent(agent: Agent): void {
     this.editingAgent = agent;
-    this.agentDialog.setCopy("Edit agent", "Update the name, command, or logo path.", "Save changes");
+    this.agentDialog.setCopy(
+      "Edit agent",
+      this.isMission() ? "Update the name or command." : "Update the name, command, or logo path.",
+      "Save changes",
+    );
     this.agentDialog.open({
       name: agent.name,
       command: agent.command,
@@ -2148,14 +2240,232 @@ class HarnessApp {
     }
   }
 
+  // ------------------------------------------------- Mission Control theme
+
+  private isMission(): boolean {
+    return this.prefs.uiTheme === "mission-control";
+  }
+
+  /** Apply the current UI theme's layout state (called on boot and on change). */
+  private syncUiTheme(): void {
+    const mission = this.isMission();
+    const boardVisible = mission && this.boardOpen;
+    document.body.classList.toggle("mc-board-open", boardVisible);
+    if (mission) {
+      // Board and dock both show every live agent: keep them connected and ticking.
+      this.mountRunningWorkspaces();
+      if (this.boardTimer === null) {
+        this.boardTimer = window.setInterval(() => {
+          if (!document.hidden) this.scheduleMission();
+        }, 2000);
+      }
+    } else if (this.boardTimer !== null) {
+      window.clearInterval(this.boardTimer);
+      this.boardTimer = null;
+    }
+    this.renderMission();
+    // The stage was hidden or resized: refit the visible terminals.
+    requestAnimationFrame(() => {
+      const active = this.activeWorkspace();
+      const runtime = active ? this.workspaceViews.get(active.id) : undefined;
+      for (const pane of runtime?.panes ?? []) pane.terminal?.refresh();
+    });
+  }
+
+  private setBoardOpen(open: boolean): void {
+    if (this.boardOpen === open) {
+      this.syncUiTheme();
+      return;
+    }
+    this.boardOpen = open;
+    if (open && this.boardMaximized) {
+      const { workspaceId, index } = this.boardMaximized;
+      const runtime = this.workspaceViews.get(workspaceId);
+      if (runtime?.maximizedPane === index) this.toggleMaximizePane(runtime, index);
+      this.boardMaximized = null;
+    }
+    this.syncUiTheme();
+  }
+
+  /** Connect every workspace that has running sessions so its cards are live. */
+  private mountRunningWorkspaces(): void {
+    const state = this.store.get();
+    for (const workspace of state.workspaces) {
+      if (this.workspaceViews.has(workspace.id)) continue;
+      if (!this.sessionsByWorkspace.get(workspace.id)?.size) continue;
+      const runtime = this.ensureWorkspaceRuntime(workspace);
+      runtime.grid.hidden = workspace.id !== state.activeWorkspaceId || this.boardOpen;
+    }
+  }
+
+  private openPaneFromBoard(workspaceId: string, index: number): void {
+    // Hopping between agents (dock, lane, notification): put the pane the
+    // board maximised before back into its grid first.
+    const previous = this.boardMaximized;
+    if (previous && (previous.workspaceId !== workspaceId || previous.index !== index)) {
+      const prevRuntime = this.workspaceViews.get(previous.workspaceId);
+      if (prevRuntime?.maximizedPane === previous.index) this.toggleMaximizePane(prevRuntime, previous.index);
+      this.boardMaximized = null;
+    }
+    this.setBoardOpen(false);
+    this.openWorkspace(workspaceId);
+    this.markPaneSeen(workspaceId, index);
+    const runtime = this.workspaceViews.get(workspaceId);
+    if (!runtime) return;
+    if (runtime.panes.length > 1 && runtime.maximizedPane !== index) {
+      this.toggleMaximizePane(runtime, index);
+      this.boardMaximized = { workspaceId, index };
+    }
+    // openWorkspace focuses the first terminal on the next frame; win that race.
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => runtime.panes[index]?.terminal?.show(true)),
+    );
+  }
+
+  private markPaneSeen(workspaceId: string, index: number): void {
+    const sessionId = this.workspaceViews.get(workspaceId)?.panes[index]?.session?.session_id;
+    if (sessionId) this.seenAt.set(sessionId, Date.now());
+  }
+
+  private async confirmStopFromBoard(workspaceId: string): Promise<void> {
+    const workspace = this.store.get().workspaces.find((item) => item.id === workspaceId);
+    if (!workspace) return;
+    this.confirmDialog.setCopy(
+      `Stop every agent in "${workspace.name}"?`,
+      "Their terminals close. The workspace and its layout are kept.",
+      "Stop all",
+    );
+    if (!(await this.confirmDialog.ask())) return;
+    this.stopWorkspace(workspace);
+  }
+
+  private startPaneFromBoard(workspaceId: string, index: number): void {
+    const workspace = this.store.get().workspaces.find((item) => item.id === workspaceId);
+    if (!workspace) return;
+    const runtime = this.ensureWorkspaceRuntime(workspace);
+    const pane = runtime.panes[index];
+    if (!pane) return;
+    if (pane.terminal) void this.restartPane(runtime, index);
+    else void this.startPane(workspace, index, runtime);
+  }
+
+  private scheduleMission(): void {
+    if (!this.isMission() || this.missionFrame !== null) return;
+    this.missionFrame = requestAnimationFrame(() => {
+      this.missionFrame = null;
+      this.renderMission();
+    });
+  }
+
+  private renderMission(): void {
+    if (!this.isMission()) return;
+    const state = this.store.get();
+    const agentsById = new Map(state.agents.map((agent) => [agent.id, agent]));
+    const folderNames = new Map(this.workspaceFolders.map((folder) => [folder.id, folder.name]));
+    const now = Date.now();
+    const liveSessions = new Set<string>();
+    const workspaces: MCWorkspace[] = state.workspaces.map((workspace) => {
+      // Panes on screen right now count as seen.
+      const onScreen = !this.boardOpen && workspace.id === state.activeWorkspaceId && !document.hidden;
+      const runtime = this.workspaceViews.get(workspace.id);
+      const restored = this.sessionsByWorkspace.get(workspace.id);
+      const panes: MCPane[] = [];
+      for (let index = 0; index < workspace.slots; index += 1) {
+        const agent = agentsById.get(workspace.panes[index]);
+        const pane = runtime?.panes[index];
+        const session = pane?.session ?? restored?.get(index) ?? null;
+        let status: MCStatus;
+        let line = "";
+        let lastActivity = 0;
+        let unseen = false;
+        let activity: number[] = [];
+        let prompt = "";
+        const terminal = pane?.terminal ?? null;
+        if (pane?.starting) {
+          status = "starting";
+        } else if (terminal) {
+          const phase = terminal.connection;
+          status =
+            phase === "ended"
+              ? "exited"
+              : phase === "lost"
+                ? "lost"
+                : phase === "live"
+                  ? terminal.isBusy
+                    ? "working"
+                    : (prompt = terminal.inputPrompt())
+                      ? "waiting"
+                      : "idle"
+                  : "connecting";
+          line = prompt || terminal.previewLine();
+          activity = terminal.activity();
+          lastActivity = terminal.lastOutputAt;
+          const sessionId = pane?.session?.session_id;
+          if (sessionId) {
+            liveSessions.add(sessionId);
+            const visible =
+              onScreen && (runtime?.maximizedPane === null || runtime?.maximizedPane === index);
+            // First sighting is a baseline, with a short grace for the burst
+            // a terminal prints as it connects: only later output counts as new.
+            if (!this.seenAt.has(sessionId)) this.seenAt.set(sessionId, now + 3000);
+            else if (visible) this.seenAt.set(sessionId, now);
+            unseen = lastActivity > (this.seenAt.get(sessionId) ?? now);
+          }
+        } else if (session && !runtime) {
+          status = "connecting"; // running, not mounted yet
+        } else {
+          status = agent ? "off" : "missing";
+        }
+        panes.push({
+          index,
+          agent,
+          agentName: agent?.name ?? session?.agent_name ?? "Agent removed",
+          status,
+          line,
+          lastActivity,
+          unseen,
+          activity,
+          startedAt: session && status !== "off" && status !== "missing" ? session.started_at * 1000 : 0,
+          error: pane?.error,
+        });
+      }
+      return { workspace, panes, folderName: folderNames.get(workspace.folder_id) ?? "" };
+    });
+    for (const sessionId of [...this.seenAt.keys()]) {
+      if (!liveSessions.has(sessionId)) this.seenAt.delete(sessionId);
+    }
+    let focusedKey: string | null = null;
+    const activeRuntime = state.activeWorkspaceId ? this.workspaceViews.get(state.activeWorkspaceId) : undefined;
+    if (!this.boardOpen && activeRuntime) {
+      const index = activeRuntime.maximizedPane ?? (activeRuntime.panes.length === 1 ? 0 : null);
+      if (index !== null) focusedKey = `${activeRuntime.workspace.id}:${index}`;
+    }
+    this.mission.render({
+      workspaces,
+      activeWorkspaceId: state.activeWorkspaceId,
+      boardOpen: this.boardOpen,
+      focusedKey,
+    });
+  }
+
   private openSettings(): void {
     this.settingsDialog.open(this.prefs, this.store.get().settings.global_cwd);
   }
 
   private updatePreferences(next: UIPreferences): void {
+    const themeChanged = next.uiTheme !== this.prefs.uiTheme;
     this.prefs = { ...next };
     savePreferences(this.prefs);
     applyPreferences(this.prefs);
+    if (themeChanged) {
+      this.boardOpen = true;
+      this.syncUiTheme();
+      // Avatars differ per UI theme (emblems vs uploaded logos): redraw them.
+      for (const runtime of this.workspaceViews.values()) {
+        for (const pane of runtime.panes) pane.terminal?.refreshAvatar();
+      }
+      this.render(this.store.get());
+    }
     this.syncZenUI();
     this.renderHeroThemes();
     for (const runtime of this.workspaceViews.values()) {
@@ -2233,7 +2543,7 @@ class HarnessApp {
         id: "act:edit-ws",
         group: "Actions",
         label: `Edit workspace "${active.name}"`,
-        hint: "Name, logo, layout & agents",
+        hint: this.isMission() ? "Name, emblem, layout & agents" : "Name, logo, layout & agents",
         run: () => this.openEditWorkspace(active),
       });
       items.push({
@@ -2258,8 +2568,8 @@ class HarnessApp {
     items.push({
       id: "act:settings",
       group: "Actions",
-      label: "Open Appearance & Settings",
-      hint: "Themes, surfaces, font size",
+      label: "Open Settings",
+      hint: "Themes, palettes, font size",
       shortcut: "Ctrl+,",
       run: () => this.openSettings(),
     });
@@ -2315,11 +2625,33 @@ class HarnessApp {
       });
     }
 
+    if (this.isMission()) {
+      items.push({
+        id: "act:board",
+        group: "Actions",
+        label: "Show Mission Control board",
+        run: () => this.setBoardOpen(true),
+      });
+    }
+    for (const uiTheme of UI_THEMES) {
+      items.push({
+        id: `ui:${uiTheme.id}`,
+        group: "Themes",
+        label: `Theme: ${uiTheme.name}${uiTheme.id === this.prefs.uiTheme ? " (current)" : ""}`,
+        hint: uiTheme.tagline,
+        run: () => {
+          this.updatePreferences({ ...this.prefs, uiTheme: uiTheme.id });
+          this.settingsDialog.syncExternal(this.prefs, this.store.get().settings.global_cwd);
+          this.toaster.show(`Theme: ${uiTheme.name}`, "info");
+        },
+      });
+    }
+
     for (const theme of THEMES) {
       items.push({
         id: `theme:${theme.id}`,
         group: "Color Palettes",
-        label: `Theme: ${theme.name}`,
+        label: `Palette: ${theme.name}`,
         hint: theme.tagline,
         run: () => {
           this.updatePreferences({ ...this.prefs, theme: theme.id });

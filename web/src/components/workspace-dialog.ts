@@ -5,6 +5,7 @@ import { icons } from "../icons";
 import { pickNativeImage } from "../platform";
 import { WORKSPACE_PRESETS } from "../workspace-icons";
 import { createAvatar, fillWorkspaceAvatar } from "./avatar";
+import { EmblemPicker } from "./emblem-picker";
 
 export type WorkspaceConfig = {
   name: string;
@@ -14,6 +15,7 @@ export type WorkspaceConfig = {
   paneCwds: string[];
   icon: string;
   logo_path: string;
+  emblem: string;
 };
 
 const SLOT_OPTIONS = [1, 2, 4, 6, 8];
@@ -33,6 +35,7 @@ export class WorkspaceDialog {
   private readonly cwdBrowse: HTMLButtonElement;
   private readonly logoInput: HTMLInputElement;
   private readonly avatarPreview: HTMLElement;
+  private readonly emblemPicker: EmblemPicker;
   private readonly slotButtons = new Map<number, HTMLButtonElement>();
   private readonly iconButtons = new Map<string, HTMLButtonElement>();
   private readonly layoutHint: HTMLElement;
@@ -62,6 +65,7 @@ export class WorkspaceDialog {
         maxlength: "80",
       },
     });
+    this.emblemPicker = new EmblemPicker(() => this.updatePreview());
     this.nameInput.addEventListener("input", () => this.updatePreview());
 
     const iconGrid = el("div", { class: "ws-icon-picker-grid" });
@@ -178,7 +182,10 @@ export class WorkspaceDialog {
           children: [
             el("h3", { text: "New workspace", attrs: { id: "workspace-dialog-title" } }),
             el("p", {
-              text: "Choose a name and logo, pick the pane count, and allocate agents.",
+              children: [
+                el("span", { class: "ui-classic-only", text: "Choose a name and logo, pick the pane count, and allocate agents." }),
+                el("span", { class: "ui-mc-only", text: "Choose a name and emblem, pick the pane count, and allocate agents." }),
+              ],
             }),
           ],
         }),
@@ -190,21 +197,20 @@ export class WorkspaceDialog {
               class: "ws-preview-meta",
               children: [
                 el("strong", { class: "ws-preview-name", text: "Workspace 1" }),
-                el("span", { class: "ws-preview-hint", text: "Customize logo or icon below" }),
+                el("span", { class: "ws-preview-hint ui-classic-only", text: "Customize logo or icon below" }),
+                el("span", { class: "ws-preview-hint ui-mc-only", text: "Mission Control emblem · pick a colour and symbol below" }),
               ],
             }),
           ],
         }),
         el("label", { class: "field", children: [el("span", { text: "Name" }), this.nameInput] }),
+        this.emblemPicker.root,
         el("div", {
-          class: "field",
-          children: [
-            el("span", { text: "Workspace icon / badge" }),
-            iconGrid,
-          ],
+          class: "field ui-classic-only",
+          children: [el("span", { text: "Workspace icon / badge" }), iconGrid],
         }),
         el("label", {
-          class: "field",
+          class: "field ui-classic-only",
           children: [
             el("span", { text: "Custom image logo (optional)" }),
             el("div", { class: "folder-row", children: [this.logoInput, browseImageBtn, clearImageBtn] }),
@@ -283,6 +289,7 @@ export class WorkspaceDialog {
     this.selectedIcon = "default";
     this.selectedLogoPath = "";
     this.logoInput.value = "";
+    this.emblemPicker.set("", defaultName);
     this.cwdInput.value = defaultCwd;
     this.setError("");
     this.submitting = false;
@@ -317,9 +324,11 @@ export class WorkspaceDialog {
       created_at: 0,
       icon: this.selectedIcon,
       logo_path: this.selectedLogoPath,
+      emblem: this.emblemPicker.value,
       folder_id: "",
     };
     fillWorkspaceAvatar(this.avatarPreview, mock);
+    this.emblemPicker.setName(name);
     const metaName = this.form.querySelector<HTMLElement>(".ws-preview-name");
     if (metaName) metaName.textContent = name;
   }
@@ -508,6 +517,7 @@ export class WorkspaceDialog {
       paneCwds,
       icon: this.selectedIcon,
       logo_path: this.selectedLogoPath,
+      emblem: this.emblemPicker.value,
     })
       .then((shouldClose) => {
         if (shouldClose) this.dialog.close();

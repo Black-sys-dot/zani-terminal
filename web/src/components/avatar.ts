@@ -2,10 +2,17 @@ import type { Agent, Workspace } from "../api";
 import { el } from "../dom";
 import { avatarTone, logoUrl, nameInitials, workspaceLogoUrl } from "../format";
 import { setLogoSrc } from "../logo-motion";
+import { createEmblem, isMissionUI } from "../emblem";
 import { getWorkspaceIconSvg } from "../workspace-icons";
 
 export function fillAvatar(avatar: HTMLElement, agent: Agent): void {
   const letter = (agent.name.trim().charAt(0) || "?").toUpperCase();
+  if (isMissionUI()) {
+    // Mission Control draws generated emblems instead of uploaded logos.
+    avatar.className = "agent-avatar has-emblem";
+    avatar.replaceChildren(createEmblem(agent.name, "agent"));
+    return;
+  }
   avatar.className = `agent-avatar ${avatarTone(agent.name)}`;
   if (!agent.logo_path) {
     avatar.textContent = letter;
@@ -43,6 +50,16 @@ function renderWorkspaceBadge(avatar: HTMLElement, iconId: string | undefined, i
 }
 
 export function fillWorkspaceAvatar(avatar: HTMLElement, workspace: Workspace): void {
+  if (isMissionUI()) {
+    for (const cls of Array.from(avatar.classList)) {
+      if (cls.startsWith("tone-")) avatar.classList.remove(cls);
+    }
+    if (!avatar.classList.contains("mini-avatar")) avatar.classList.add("workspace-avatar");
+    avatar.classList.add("has-emblem");
+    avatar.replaceChildren(createEmblem(workspace.name, "workspace", "", workspace.emblem));
+    return;
+  }
+  avatar.classList.remove("has-emblem");
   const tone = avatarTone(workspace.name);
   const initials = nameInitials(workspace.name);
   if (!avatar.classList.contains("mini-avatar")) {

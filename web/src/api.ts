@@ -36,6 +36,8 @@ export type Workspace = {
   icon: string;
   logo_path: string;
   folder_id: string;
+  /** Mission Control emblem choice, "symbol:colour" ("" = from the name). */
+  emblem?: string;
 };
 
 export type WorkspaceFolder = {
@@ -53,6 +55,7 @@ export type WorkspaceInput = {
   icon?: string;
   logo_path?: string;
   folder_id?: string;
+  emblem?: string;
 };
 
 export type WorkspacePatch = {
@@ -64,6 +67,7 @@ export type WorkspacePatch = {
   icon?: string;
   logo_path?: string;
   folder_id?: string;
+  emblem?: string;
 };
 
 export type AgentPatch = {

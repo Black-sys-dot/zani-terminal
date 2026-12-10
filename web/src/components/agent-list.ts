@@ -125,7 +125,7 @@ export class AgentList {
 
     name.textContent = agent.name;
     command.textContent = agent.builtin ? "Built-in Zani TUI" : agent.command || "(no command)";
-    const logoKey = `${agent.id}:${agent.logo_path}`;
+    const logoKey = `${agent.id}:${agent.name}:${agent.logo_path}:${document.documentElement.dataset.ui ?? ""}`;
     if (avatar.dataset.logo !== logoKey) {
       avatar.dataset.logo = logoKey;
       fillAvatar(avatar, agent);

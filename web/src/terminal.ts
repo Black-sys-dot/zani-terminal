@@ -4,6 +4,7 @@ import { Terminal } from "xterm";
 import type { Agent } from "./api";
 import { el } from "./dom";
 import { logoUrl, shortenPath, statusLabel } from "./format";
+import { createEmblem, isMissionUI } from "./emblem";
 import { setLogoSrc } from "./logo-motion";
 import { icons } from "./icons";
 import { nativePaste, openExternalUrl, pastedFilePaths, readClipboard, writeClipboard } from "./platform";
@@ -44,6 +45,17 @@ function terminalTheme() {
   };
 }
 
+const ACTIVITY_BUCKETS = 24;
+const ACTIVITY_BUCKET_MS = 5000;
+
+// Questions an agent CLI asks before it can continue.
+const INPUT_PROMPT =
+  /do you want to (proceed|make|create|run|allow|continue|apply|overwrite|delete)|allow (this )?command\?|approve (this|the)\b|\b(y\/n|yes\/no)\b|\[y\/n\]|press enter to continue|waiting for (your )?(approval|confirmation|input)|❯\s*1\.\s*yes/i;
+
+// Footer hints and empty prompts that TUIs keep at the bottom of the screen.
+const PREVIEW_NOISE =
+  /^[>❯›$#%]\s*$|for shortcuts|shift\+tab to cycle|bypass permissions|auto-accept edits|accept edits on|ctrl\+[a-z] to |press enter to|\? for help/i;
+
 function toolButton(label: string, icon: string, action: () => void): HTMLButtonElement {
   const button = el("button", {
     class: "icon-btn",
@@ -78,9 +90,15 @@ export class SessionTerminal {
   private resizeTimer: number | null = null;
   private activityTimer: number | null = null;
   private busy = false;
+  private lastOutput = 0;
+  private currentAgent: Agent | undefined;
+  /** Bytes of output per ACTIVITY_BUCKET_MS bucket, newest last. */
+  private readonly activityBuckets: number[] = new Array(ACTIVITY_BUCKETS).fill(0);
+  private activityBucketAt = 0;
 
   constructor(tab: PaneSession, agent: Agent | undefined, actions: TerminalActions) {
     this.tab = tab;
+    this.currentAgent = agent;
     this.actions = actions;
 
     this.pip = el("span", { class: "pip" });
@@ -246,6 +264,97 @@ export class SessionTerminal {
     this.updateTab(tab);
   }
 
+  /** Connection phase, for overviews such as the Mission Control board. */
+  get connection(): Connection {
+    return this.phase;
+  }
+
+  /** True while the agent is printing output (cleared ~1.6s after it stops). */
+  get isBusy(): boolean {
+    return this.busy;
+  }
+
+  /** Epoch ms of the last output received, or 0 if none yet. */
+  get lastOutputAt(): number {
+    return this.lastOutput;
+  }
+
+  /**
+   * Output volume over the last ACTIVITY_BUCKETS * ACTIVITY_BUCKET_MS ms,
+   * oldest first, for activity sparklines.
+   */
+  activity(): number[] {
+    this.rollActivity(Date.now());
+    return [...this.activityBuckets];
+  }
+
+  private recordActivity(bytes: number): void {
+    this.rollActivity(Date.now());
+    this.activityBuckets[this.activityBuckets.length - 1] += bytes;
+  }
+
+  private rollActivity(now: number): void {
+    const bucket = Math.floor(now / ACTIVITY_BUCKET_MS);
+    if (!this.activityBucketAt) this.activityBucketAt = bucket;
+    const shift = Math.min(ACTIVITY_BUCKETS, bucket - this.activityBucketAt);
+    if (shift <= 0) return;
+    this.activityBuckets.splice(0, shift);
+    for (let i = 0; i < shift; i += 1) this.activityBuckets.push(0);
+    this.activityBucketAt = bucket;
+  }
+
+  /**
+   * The question on screen when the agent is waiting for the user ("" if none): a permission
+   * prompt (Claude Code, Codex), a y/n question, "press enter". Only checked
+   * while the agent is quiet, so streamed text does not trigger it.
+   */
+  inputPrompt(): string {
+    if (this.disposed || this.busy || this.phase !== "live") return "";
+    // The last 14 lines with text on screen, wherever the agent drew them.
+    const buffer = this.term.buffer.active;
+    const bottom = Math.min(buffer.length, buffer.viewportY + this.term.rows);
+    const lines: string[] = [];
+    for (let y = bottom - 1; y >= buffer.viewportY && lines.length < 14; y -= 1) {
+      const text = buffer.getLine(y)?.translateToString(true) ?? "";
+      if (text.trim() || lines.length) lines.unshift(text);
+    }
+    const hit = lines.findIndex((line) => INPUT_PROMPT.test(line));
+    if (hit < 0) return "";
+    // Matched a menu option ("❯ 1. Yes"): show the question above it instead.
+    let index = hit;
+    for (let y = hit; y >= 0; y -= 1) {
+      if (lines[y].includes("?")) {
+        index = y;
+        break;
+      }
+    }
+    const text = lines[index].replace(/[│┃║╭╮╰╯─━]/g, "").trim();
+    return text.length > 160 ? `${text.slice(0, 159)}…` : text || "Waiting for your input";
+  }
+
+
+  /**
+   * The bottom-most meaningful line on screen: what the agent is doing or
+   * said last. Box-drawing, spinners and footer hints are skipped.
+   */
+  previewLine(): string {
+    if (this.disposed) return "";
+    const buffer = this.term.buffer.active;
+    const bottom = Math.min(buffer.length, buffer.viewportY + this.term.rows);
+    const top = Math.max(0, bottom - this.term.rows);
+    for (let y = bottom - 1; y >= top; y -= 1) {
+      const raw = buffer.getLine(y)?.translateToString(true) ?? "";
+      const text = raw
+        .replace(/[\u2500-\u259f\u2800-\u28ff]/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      if (text.replace(/[^\p{L}\p{N}]/gu, "").length < 3) continue;
+      if (PREVIEW_NOISE.test(text)) continue;
+      return text.length > 220 ? `${text.slice(0, 219)}…` : text;
+    }
+    return "";
+  }
+
   get sessionId(): string {
     return this.tab.session_id;
   }
@@ -259,7 +368,13 @@ export class SessionTerminal {
     }
   }
 
+  /** Redraw the header avatar (after a UI theme switch). */
+  refreshAvatar(): void {
+    this.renderAgentAvatar(this.currentAgent);
+  }
+
   updateAgent(agent: Agent | undefined): void {
+    this.currentAgent = agent;
     this.renderAgentAvatar(agent);
   }
 
@@ -300,6 +415,11 @@ export class SessionTerminal {
   private renderAgentAvatar(agent: Agent | undefined): void {
     const name = agent?.name ?? this.tab.agent_name;
     this.avatar.replaceChildren();
+    this.avatar.classList.toggle("has-emblem", isMissionUI());
+    if (isMissionUI()) {
+      this.avatar.append(createEmblem(name, "agent"));
+      return;
+    }
     if (agent?.logo_path) {
       const image = new Image();
       image.alt = "";
@@ -338,6 +458,10 @@ export class SessionTerminal {
       if (this.ws !== ws) return;
       if (typeof event.data === "string") this.term.write(event.data);
       else this.term.write(new Uint8Array(event.data as ArrayBuffer));
+      this.lastOutput = Date.now();
+      this.recordActivity(
+        typeof event.data === "string" ? event.data.length : (event.data as ArrayBuffer).byteLength,
+      );
       this.markActivity();
     };
     ws.onerror = () => {

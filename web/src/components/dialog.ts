@@ -172,6 +172,7 @@ export class FormDialog {
     });
     const label = el("label", {
       class: "field",
+      attrs: { "data-field": field.name },
       children: [el("span", { text: field.label }), input],
     });
     this.inputs.set(field.name, input);
