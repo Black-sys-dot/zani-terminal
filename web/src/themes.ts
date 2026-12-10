@@ -26,7 +26,40 @@ export type ThemeMode = "dark" | "light";
 export type SurfaceStyle = "studio" | "floating" | "glass";
 export type DensityMode = "compact" | "balanced" | "spacious";
 
+/**
+ * A UI theme changes the whole layout and feel, not just colours. Colour
+ * palettes, dark/light, density and font size apply on top of every UI theme.
+ * See docs/ui-themes.md for the roadmap and how to add one.
+ */
+export type UIThemeId = "classic" | "mission-control";
+
+export type UIThemeSpec = {
+  id: UIThemeId;
+  name: string;
+  tagline: string;
+  description: string;
+  highlights: string[];
+};
+
+export const UI_THEMES: readonly UIThemeSpec[] = [
+  {
+    id: "classic",
+    name: "Classic",
+    tagline: "Workspace rail, drawer & pane grid",
+    description: "The original Zani layout: a rail of workspaces, a drawer of agents, and a resizable grid of terminals.",
+    highlights: ["Workspace rail & folders", "Agent drawer", "Resizable pane grid"],
+  },
+  {
+    id: "mission-control",
+    name: "Mission Control",
+    tagline: "A control room for your agents",
+    description: "A live board of every agent across your workspaces: who is working, who needs your approval, and what each one printed last. Agents and workspaces get generated emblems instead of uploaded logos.",
+    highlights: ["Live board & \"Needs you\" lane", "Desktop alerts & agent dock", "Generated emblems"],
+  },
+];
+
 export type UIPreferences = {
+  uiTheme: UIThemeId;
   theme: ThemeId;
   surface: SurfaceStyle;
   density: DensityMode;
@@ -610,6 +643,7 @@ export const THEME_FAMILIES: readonly {
 const LS_PREFS = "zani.prefs.v2";
 
 export const DEFAULT_PREFS: UIPreferences = {
+  uiTheme: "classic",
   theme: "warm-obsidian",
   surface: "studio",
   density: "balanced",
@@ -639,7 +673,11 @@ export function normalizePreferences(raw: unknown): UIPreferences {
     parsed.terminalFontSize <= 20
       ? Math.round(parsed.terminalFontSize)
       : DEFAULT_PREFS.terminalFontSize;
+  const validUiTheme = UI_THEMES.some((t) => t.id === parsed.uiTheme)
+    ? (parsed.uiTheme as UIThemeId)
+    : DEFAULT_PREFS.uiTheme;
   return {
+    uiTheme: validUiTheme,
     theme: validTheme,
     surface: validSurface,
     density: validDensity,
@@ -671,10 +709,15 @@ export function getThemeSpec(id: ThemeId): ThemeSpec {
   return THEMES.find((t) => t.id === id) ?? THEMES[0];
 }
 
+export function getUIThemeSpec(id: UIThemeId): UIThemeSpec {
+  return UI_THEMES.find((t) => t.id === id) ?? UI_THEMES[0];
+}
+
 export function applyPreferences(prefs: UIPreferences): void {
   const root = document.documentElement;
   const spec = getThemeSpec(prefs.theme);
 
+  root.dataset.ui = prefs.uiTheme;
   root.dataset.theme = spec.id;
   root.dataset.surface = prefs.surface;
   root.dataset.density = prefs.density;

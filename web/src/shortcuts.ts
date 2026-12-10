@@ -6,6 +6,9 @@ export type ShortcutActions = {
   palette: () => void;
   settings: () => void;
   zen: () => void;
+  board?: () => void;
+  /** "/" outside text fields; return true if handled. */
+  find?: () => boolean;
 };
 
 export function installShortcuts(actions: ShortcutActions): () => void {
@@ -37,6 +40,11 @@ export function installShortcuts(actions: ShortcutActions): () => void {
       actions.settings();
       return;
     }
+    if (mod && event.shiftKey && key === "b" && actions.board) {
+      event.preventDefault();
+      actions.board();
+      return;
+    }
     if (mod && event.shiftKey && key === "z") {
       event.preventDefault();
       actions.zen();
@@ -55,6 +63,10 @@ export function installShortcuts(actions: ShortcutActions): () => void {
     if (event.altKey && /^[1-9]$/.test(event.key)) {
       event.preventDefault();
       actions.jump(Number(event.key) - 1);
+      return;
+    }
+    if (!typing && !mod && !event.altKey && event.key === "/" && actions.find?.()) {
+      event.preventDefault();
       return;
     }
     if (!typing && !mod && !event.altKey && event.key === "?") {

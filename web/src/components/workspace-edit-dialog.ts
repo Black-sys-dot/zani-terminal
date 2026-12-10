@@ -5,6 +5,7 @@ import { icons } from "../icons";
 import { pickNativeImage } from "../platform";
 import { WORKSPACE_PRESETS } from "../workspace-icons";
 import { createAvatar, fillWorkspaceAvatar } from "./avatar";
+import { EmblemPicker } from "./emblem-picker";
 
 export type WorkspaceEditConfig = {
   name: string;
@@ -13,6 +14,7 @@ export type WorkspaceEditConfig = {
   paneCwds: string[];
   icon: string;
   logo_path: string;
+  emblem: string;
 };
 
 const SLOT_OPTIONS = [1, 2, 4, 6, 8];
@@ -30,6 +32,7 @@ export class WorkspaceEditDialog {
   private readonly nameInput: HTMLInputElement;
   private readonly logoInput: HTMLInputElement;
   private readonly avatarPreview: HTMLElement;
+  private readonly emblemPicker: EmblemPicker;
   private readonly errorEl: HTMLElement;
   private readonly submitBtn: HTMLButtonElement;
   private readonly iconButtons = new Map<string, HTMLButtonElement>();
@@ -62,6 +65,7 @@ export class WorkspaceEditDialog {
         maxlength: "80",
       },
     });
+    this.emblemPicker = new EmblemPicker(() => this.updatePreview());
     this.nameInput.addEventListener("input", () => this.updatePreview());
 
     const iconGrid = el("div", { class: "ws-icon-picker-grid" });
@@ -156,7 +160,12 @@ export class WorkspaceEditDialog {
           class: "dialog-head",
           children: [
             el("h3", { text: "Edit workspace", attrs: { id: "ws-edit-dialog-title" } }),
-            el("p", { text: "Customize workspace name, logo, pane layout, and allocated agents." }),
+            el("p", {
+              children: [
+                el("span", { class: "ui-classic-only", text: "Customize workspace name, logo, pane layout, and allocated agents." }),
+                el("span", { class: "ui-mc-only", text: "Customize workspace name, emblem, pane layout, and allocated agents." }),
+              ],
+            }),
           ],
         }),
         el("div", {
@@ -167,7 +176,8 @@ export class WorkspaceEditDialog {
               class: "ws-preview-meta",
               children: [
                 el("strong", { class: "ws-preview-name", text: "Preview" }),
-                el("span", { class: "ws-preview-hint", text: "Logo preview as it will appear in the sidebar" }),
+                el("span", { class: "ws-preview-hint ui-classic-only", text: "Logo preview as it will appear in the sidebar" }),
+                el("span", { class: "ws-preview-hint ui-mc-only", text: "Emblem as it appears on the board · pick a colour and symbol below" }),
               ],
             }),
           ],
@@ -176,15 +186,13 @@ export class WorkspaceEditDialog {
           class: "field",
           children: [el("span", { text: "Workspace name" }), this.nameInput],
         }),
+        this.emblemPicker.root,
         el("div", {
-          class: "field",
-          children: [
-            el("span", { text: "Workspace icon / badge" }),
-            iconGrid,
-          ],
+          class: "field ui-classic-only",
+          children: [el("span", { text: "Workspace icon / badge" }), iconGrid],
         }),
         el("label", {
-          class: "field",
+          class: "field ui-classic-only",
           children: [
             el("span", { text: "Or custom image logo" }),
             el("div", { class: "folder-row", children: [this.logoInput, browseBtn, clearImageBtn] }),
@@ -240,6 +248,7 @@ export class WorkspaceEditDialog {
     this.selectedIcon = workspace.icon || "default";
     this.selectedLogoPath = workspace.logo_path || "";
     this.logoInput.value = this.selectedLogoPath;
+    this.emblemPicker.set(workspace.emblem || "", workspace.name);
     this.slots = workspace.slots;
 
     this.quantities.clear();
@@ -286,8 +295,10 @@ export class WorkspaceEditDialog {
       slots: this.slots,
       icon: this.selectedIcon,
       logo_path: this.selectedLogoPath,
+      emblem: this.emblemPicker.value,
     };
     fillWorkspaceAvatar(this.avatarPreview, mock);
+    this.emblemPicker.setName(name);
     const metaName = this.form.querySelector<HTMLElement>(".ws-preview-name");
     if (metaName) metaName.textContent = name;
   }
@@ -474,6 +485,7 @@ export class WorkspaceEditDialog {
       name,
       icon: this.selectedIcon,
       logo_path: this.selectedLogoPath,
+      emblem: this.emblemPicker.value,
       slots: this.slots,
       panes,
       paneCwds,
