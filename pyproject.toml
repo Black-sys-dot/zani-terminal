@@ -7,7 +7,7 @@ name = "zani-terminal"
 version = "1.0.0"
 description = "Agentic CLI terminal with intelligent caching, memory compression, and project-aware reasoning"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [{ name = "Sarvam Tarapure" }]
 keywords = ["cli", "ai", "agent", "terminal", "mcp", "gemini", "openrouter"]
 classifiers = [

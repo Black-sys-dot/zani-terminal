@@ -1,7 +1,7 @@
 # ⚡ ZANI Terminal  
 **Agentic CLI system with intelligent caching, memory compression, and project-aware reasoning**
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue)
+![Python](https://img.shields.io/badge/Python-3.12%2B-blue)
 ![Model](https://img.shields.io/badge/Gemini-API-purple)
 ![Interface](https://img.shields.io/badge/Interface-CLI-black)
 ![Architecture](https://img.shields.io/badge/Architecture-Agentic-orange)
