@@ -33,6 +33,7 @@ from core.platform.jsonio import (
 WORKSPACES_SCHEMA_VERSION = 2
 VALID_SLOTS = (1, 2, 4, 6, 8)
 _MAX_NAME = 80
+_MAX_EMBLEM = 32
 BACKUP_LIMIT = 10
 
 
@@ -53,6 +54,8 @@ class Workspace:
     icon: str = "▦"
     logo_path: str = ""
     folder_id: str = ""
+    # Mission Control emblem choice, "symbol:colour" ("" = from the name).
+    emblem: str = ""
 
 
 @dataclass
@@ -117,6 +120,7 @@ def _parse_workspace(row: object) -> Workspace | None:
         icon=_text(row.get("icon"))[:16] or "▦",
         logo_path=_text(row.get("logo_path")),
         folder_id=_text(row.get("folder_id")),
+        emblem=_text(row.get("emblem"))[:_MAX_EMBLEM],
     )
 
 
@@ -317,6 +321,7 @@ def create_workspace(
     icon: str = "▦",
     logo_path: str = "",
     folder_id: str = "",
+    emblem: str = "",
 ) -> Workspace:
     root = resolve_project_dir(project_path)
     if isinstance(slots, bool) or not isinstance(slots, int) or slots not in VALID_SLOTS:
@@ -374,6 +379,7 @@ def create_workspace(
             icon=_text(icon)[:16] or "▦",
             logo_path=imported_logo,
             folder_id=_text(folder_id),
+            emblem=_text(emblem)[:_MAX_EMBLEM],
         )
         workspaces.append(workspace)
         _write_workspaces(root, workspaces)
@@ -392,6 +398,7 @@ def update_workspace(
     icon: str | None = None,
     logo_path: str | None = None,
     folder_id: str | None = None,
+    emblem: str | None = None,
 ) -> Workspace:
     target = _text(workspace_id)
     if not target:
@@ -479,6 +486,8 @@ def update_workspace(
 
         if icon is not None:
             workspace.icon = _text(icon)[:16] or "▦"
+        if emblem is not None:
+            workspace.emblem = _text(emblem)[:_MAX_EMBLEM]
         if logo_path is not None:
             clean_logo = _text(logo_path)
             if clean_logo != workspace.logo_path:

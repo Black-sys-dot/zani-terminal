@@ -54,6 +54,7 @@ class WorkspaceCreate(BaseModel):
     icon: str = "▦"
     logo_path: str = ""
     folder_id: str = ""
+    emblem: str = ""
 
 
 class WorkspaceUpdate(BaseModel):
@@ -65,6 +66,7 @@ class WorkspaceUpdate(BaseModel):
     icon: str | None = None
     logo_path: str | None = None
     folder_id: str | None = None
+    emblem: str | None = None
 
 
 class WorkspaceFolderCreate(BaseModel):
@@ -94,6 +96,7 @@ class WorkspaceOut(BaseModel):
     icon: str = "▦"
     logo_path: str = ""
     folder_id: str = ""
+    emblem: str = ""
 
     @classmethod
     def from_workspace(cls, workspace: Any) -> WorkspaceOut:
@@ -108,6 +111,7 @@ class WorkspaceOut(BaseModel):
             icon=getattr(workspace, "icon", "▦") or "▦",
             logo_path=getattr(workspace, "logo_path", "") or "",
             folder_id=getattr(workspace, "folder_id", "") or "",
+            emblem=getattr(workspace, "emblem", "") or "",
         )
 
 
