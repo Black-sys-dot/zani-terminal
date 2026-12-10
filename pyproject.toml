@@ -7,7 +7,7 @@ name = "zani-terminal"
 version = "1.0.0"
 description = "Agentic CLI terminal with intelligent caching, memory compression, and project-aware reasoning"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12"
 authors = [{ name = "Sarvam Tarapure" }]
 keywords = ["cli", "ai", "agent", "terminal", "mcp", "gemini", "openrouter"]
 classifiers = [
@@ -30,12 +30,21 @@ dependencies = [
     "python-lsp-server==1.14.0",
 ]
 
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+]
+
 [project.scripts]
 zani = "zani:main"
 
 [tool.setuptools]
 py-modules = ["zani"]
-packages = ["core", "core.servers", "config", "assets"]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["core", "core.*", "config", "assets", "core.web", "core.web.*"]
 
 [tool.setuptools.package-data]
 config = ["*.yaml", "*.yml"]
