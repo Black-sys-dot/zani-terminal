@@ -21,6 +21,10 @@ export type ZaniNativeBridge = {
   getPrefs?: () => Promise<unknown>;
   savePrefs?: (prefs: unknown) => Promise<boolean>;
   info: () => Promise<NativeInfo>;
+  watchPlayback?: (on: boolean) => Promise<boolean>;
+  onPlayback?: (
+    fn: (frame: { level: number; rms?: number; bands: number[]; wave: number[]; spectrum?: number[] }) => void,
+  ) => () => void;
 };
 
 declare global {

@@ -1,7 +1,7 @@
 "use strict";
 
-const { app, BrowserWindow, Menu, dialog, ipcMain, shell, clipboard } = require("electron");
-const { spawn } = require("child_process");
+const { app, BrowserWindow, Menu, dialog, ipcMain, session, shell, clipboard } = require("electron");
+const { spawn, execFile } = require("child_process");
 const fs = require("fs");
 const net = require("net");
 const os = require("os");
@@ -265,7 +265,17 @@ function stopBackend() {
   }, 1500);
 }
 
+function allowSpeakerCapture(permission) {
+  // Frequency listens to a playback monitor, never a camera or a screen share.
+  return permission === "media" || permission === "audioCapture";
+}
+
 async function createWindow() {
+  // Electron denies getUserMedia unless a request handler allows it.
+  session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    callback(allowSpeakerCapture(permission));
+  });
+
   mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -790,6 +800,214 @@ ipcMain.handle("zani:save-prefs", (_event, prefs) => {
     return true;
   }
   return false;
+});
+
+// What the laptop is playing, taken from the default speaker's monitor.
+// The microphone is never opened. Silence stays a flat line; music drives
+// the Frequency carriers.
+const PLAYBACK_RATE = 22050;
+const PLAYBACK_BANDS = [70, 160, 400, 1000, 2500, 6000, 12000];
+const playbackWanted = new Set();
+let playbackChild = null;
+let playbackBuf = Buffer.alloc(0);
+let playbackDevice = "";
+let playbackRestart = null;
+let playbackStarting = false;
+let playbackWatch = null;
+
+function goertzel(samples, freq) {
+  const n = samples.length;
+  const k = Math.round((n * freq) / PLAYBACK_RATE);
+  const coeff = 2 * Math.cos((2 * Math.PI * k) / n);
+  let s1 = 0;
+  let s2 = 0;
+  for (let i = 0; i < n; i += 1) {
+    const s0 = samples[i] + coeff * s1 - s2;
+    s2 = s1;
+    s1 = s0;
+  }
+  return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)) / n;
+}
+
+function playbackAmpLevel(rms) {
+  if (rms < 0.005) return 0;
+  const x = (rms - 0.005) / 0.035;
+  return Math.min(1, Math.log1p(x * 2.8) / Math.log1p(14));
+}
+
+function playbackPeakLevel(peak) {
+  if (peak < 0.012) return 0;
+  const x = (peak - 0.012) / 0.1;
+  return Math.min(1, Math.log1p(x * 2.2) / Math.log1p(12));
+}
+
+// A log-spaced spectrum for the Frequency visualiser. Hann-windowed Goertzel
+// at fractional bins, with a tilt so treble is not drowned by bass.
+const SPECTRUM_BINS = 40;
+const SPECTRUM_LO = 55;
+const SPECTRUM_HI = 10000;
+const SPECTRUM_FREQS = Array.from(
+  { length: SPECTRUM_BINS },
+  (_, i) => SPECTRUM_LO * (SPECTRUM_HI / SPECTRUM_LO) ** (i / (SPECTRUM_BINS - 1)),
+);
+const HANN = new Float32Array(1024).map((_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 1023));
+
+function goertzelAt(samples, freq) {
+  const n = samples.length;
+  const coeff = 2 * Math.cos((2 * Math.PI * freq) / PLAYBACK_RATE);
+  let s1 = 0;
+  let s2 = 0;
+  for (let i = 0; i < n; i += 1) {
+    const s0 = samples[i] + coeff * s1 - s2;
+    s2 = s1;
+    s1 = s0;
+  }
+  return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - coeff * s1 * s2)) / n;
+}
+
+function playbackSpectrum(samples, punch) {
+  if (!punch) return new Array(SPECTRUM_BINS).fill(0);
+  const windowed = new Float32Array(samples.length);
+  for (let i = 0; i < samples.length; i += 1) windowed[i] = samples[i] * (HANN[i] ?? 1);
+  return SPECTRUM_FREQS.map((freq) => {
+    const tilt = 1 + 1.7 * Math.log10(freq / 100);
+    const v = goertzelAt(windowed, freq) * 16 * Math.max(0.6, tilt);
+    return Math.max(0, Math.min(1, v ** 0.62));
+  });
+}
+
+function playbackFrame(samples) {
+  let sum = 0;
+  let peak = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    sum += s * s;
+    const a = s < 0 ? -s : s;
+    if (a > peak) peak = a;
+  }
+  const rms = Math.sqrt(sum / samples.length);
+  // Log-shaped headroom so loud tracks still move instead of pinning at 1.
+  const level = playbackAmpLevel(rms);
+  const punch = Math.max(level, playbackPeakLevel(peak));
+  const bands = PLAYBACK_BANDS.map((freq) => {
+    if (!punch) return 0;
+    return Math.max(0, Math.min(1, goertzel(samples, freq) * (10 + punch * 8)));
+  });
+  // Average each slice instead of picking one sample: decimating raw audio
+  // aliases into a jagged line, a boxcar low-pass keeps the contour.
+  const wave = new Array(160);
+  const step = samples.length / wave.length;
+  const gain = punch ? 1.4 + punch * 2.4 : 0;
+  for (let i = 0; i < wave.length; i += 1) {
+    const from = Math.floor(i * step);
+    const to = Math.min(samples.length, Math.max(from + 1, Math.floor((i + 1) * step)));
+    let acc = 0;
+    for (let j = from; j < to; j += 1) acc += samples[j];
+    const y = (acc / (to - from)) * gain * 1.6;
+    wave[i] = y < -1 ? -1 : y > 1 ? 1 : y;
+  }
+  // `rms` is the raw, unsaturated loudness; `level` squashes everything loud to ~1.
+  return { level: punch, rms, bands, wave, spectrum: playbackSpectrum(samples, punch) };
+}
+
+function sendPlayback(frame) {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!playbackWanted.has(win.webContents.id) || win.webContents.isDestroyed()) continue;
+    win.webContents.send("zani:playback", frame);
+  }
+}
+
+function stopPlayback() {
+  playbackStarting = false;
+  if (playbackRestart) {
+    clearTimeout(playbackRestart);
+    playbackRestart = null;
+  }
+  if (playbackWatch) {
+    clearInterval(playbackWatch);
+    playbackWatch = null;
+  }
+  const child = playbackChild;
+  playbackChild = null;
+  playbackBuf = Buffer.alloc(0);
+  playbackDevice = "";
+  if (!child) return;
+  child.stdout.removeAllListeners();
+  child.removeAllListeners();
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    /* already gone */
+  }
+}
+
+function ensurePlayback() {
+  if (playbackChild || playbackStarting || !playbackWanted.size) return;
+  playbackStarting = true;
+  execFile("pactl", ["get-default-sink"], { timeout: 2000 }, (err, stdout) => {
+    playbackStarting = false;
+    if (!playbackWanted.size || playbackChild) return;
+    const sink = err ? "" : String(stdout || "").trim();
+    if (!sink) {
+      playbackRestart = setTimeout(ensurePlayback, 1500);
+      return;
+    }
+    const device = `${sink}.monitor`;
+    playbackDevice = device;
+    const child = spawn(
+      "parec",
+      ["-d", device, "--format=s16le", "--rate=22050", "--channels=1", "--latency-msec=30"],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    playbackChild = child;
+    child.stdout.on("data", (chunk) => {
+      if (playbackChild !== child) return;
+      playbackBuf = playbackBuf.length ? Buffer.concat([playbackBuf, chunk]) : chunk;
+      const need = 1024 * 2;
+      if (playbackBuf.length < need) return;
+      if (playbackBuf.length > need * 6) playbackBuf = playbackBuf.subarray(playbackBuf.length - need * 2);
+      const samples = new Float32Array(1024);
+      for (let i = 0; i < 1024; i += 1) samples[i] = playbackBuf.readInt16LE(i * 2) / 32768;
+      playbackBuf = playbackBuf.subarray(need);
+      sendPlayback(playbackFrame(samples));
+    });
+    child.on("exit", () => {
+      if (playbackChild !== child) return;
+      playbackChild = null;
+      playbackBuf = Buffer.alloc(0);
+      if (playbackWanted.size) playbackRestart = setTimeout(ensurePlayback, 800);
+    });
+    if (!playbackWatch) {
+      playbackWatch = setInterval(() => {
+        if (!playbackChild) return;
+        execFile("pactl", ["get-default-sink"], { timeout: 2000 }, (error, out) => {
+          const sink = error ? "" : String(out || "").trim();
+          const next = sink ? `${sink}.monitor` : "";
+          if (!next || next === playbackDevice || !playbackWanted.size) return;
+          stopPlayback();
+          ensurePlayback();
+        });
+      }, 4000);
+    }
+  });
+}
+
+ipcMain.handle("zani:watch-playback", (event, on) => {
+  const id = event.sender.id;
+  if (on) {
+    if (!playbackWanted.has(id)) {
+      playbackWanted.add(id);
+      event.sender.once("destroyed", () => {
+        playbackWanted.delete(id);
+        if (!playbackWanted.size) stopPlayback();
+      });
+    }
+    ensurePlayback();
+  } else {
+    playbackWanted.delete(id);
+    if (!playbackWanted.size) stopPlayback();
+  }
+  return true;
 });
 
 async function start() {
