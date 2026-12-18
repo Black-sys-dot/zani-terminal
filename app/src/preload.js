@@ -21,4 +21,10 @@ contextBridge.exposeInMainWorld("zani", {
   getPrefs: () => ipcRenderer.invoke("zani:get-prefs"),
   savePrefs: (prefs) => ipcRenderer.invoke("zani:save-prefs", prefs),
   info: () => ipcRenderer.invoke("zani:info"),
+  watchPlayback: (on) => ipcRenderer.invoke("zani:watch-playback", Boolean(on)),
+  onPlayback: (fn) => {
+    const listener = (_event, frame) => fn(frame);
+    ipcRenderer.on("zani:playback", listener);
+    return () => ipcRenderer.removeListener("zani:playback", listener);
+  },
 });
