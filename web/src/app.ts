@@ -554,6 +554,7 @@ class HarnessApp {
       onSeek: () => this.onSeek(),
       onAlert: () => this.waves.alert(),
     });
+    this.waves.setMeterSink((value) => this.frequency.setVu(value));
     const main = must<HTMLElement>(root, ".main");
     main.prepend(this.mission.bar);
     this.stage.after(this.mission.board);
@@ -2510,7 +2511,7 @@ class HarnessApp {
       workspace.panes.map((pane) => ({ workspaceId: workspace.workspace.id, index: pane.index, pane })),
     );
     if (!seats.length) {
-      this.frequency.notice("No stations to scan");
+      this.frequency.notice("Nothing on the dial");
       return;
     }
     const here = this.tunedKey();
@@ -2520,7 +2521,7 @@ class HarnessApp {
       order.find((seat) => seat.pane.status === "waiting") ??
       order.find((seat) => seat.pane.unseen && seat.pane.status === "idle");
     if (!target) {
-      this.frequency.notice("Nothing else needs you");
+      this.frequency.notice("No one else is calling");
       return;
     }
     this.tuneTo(target.workspaceId, target.index);

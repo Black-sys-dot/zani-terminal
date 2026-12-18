@@ -6729,11 +6729,9 @@ html[data-ui="frequency"] .pane-placeholder-head {
 }
 
 .fq-status {
-  font-family: var(--mono);
-  font-size: 10px;
+  font-size: 12px;
   font-weight: 650;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  white-space: nowrap;
   color: var(--ink-3);
 }
 
@@ -6833,30 +6831,85 @@ html[data-ui="frequency"] .pane-placeholder-head {
   box-shadow: inset 0 0 0 1px var(--line-2), inset 0 12px 20px color-mix(in srgb, var(--bg-0) 35%, transparent);
 }
 
-.fq-ruler {
-  display: flex;
-  justify-content: space-between;
-  padding: 4px 18px 0;
-  color: var(--ink-4);
-  font-family: var(--mono);
-  font-size: 9px;
-  letter-spacing: 0.16em;
+.fq-scale {
+  padding: 6px 18px 0;
   pointer-events: none;
 }
 
-.fq-ruler span {
+.fq-scale-track {
   position: relative;
+  height: 30px;
 }
 
-.fq-ruler span::after {
+.fq-tick {
+  position: absolute;
+  bottom: 4px;
+  width: 1px;
+  margin-left: -0.5px;
+  background: var(--ink-4);
+}
+.fq-tick.is-half { height: 3px; opacity: 0.6; }
+.fq-tick.is-whole { height: 5px; }
+.fq-tick.is-mid { height: 8px; background: var(--ink-3); }
+.fq-tick.is-major { height: 12px; background: var(--ink-2); }
+
+.fq-tick-label {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  color: var(--ink-3);
+  font-family: var(--mono);
+  font-size: 10px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+/* The needle sits on the tuned frequency; it sweeps with the digits. */
+.fq-dial-needle {
+  position: absolute;
+  top: 12px;
+  bottom: -5px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--signal);
+  opacity: 0;
+  transition: opacity 0.2s;
+}
+.fq-dial-needle.is-on { opacity: 1; }
+.fq-dial-needle::before {
   content: "";
   position: absolute;
-  left: 50%;
-  top: 13px;
-  width: 1px;
-  height: 7px;
-  background: color-mix(in srgb, var(--ink-3) 70%, transparent);
+  top: -4px;
+  left: -3px;
+  border-left: 4px solid transparent;
+  border-right: 4px solid transparent;
+  border-top: 5px solid var(--signal);
 }
+
+/* Loudness gauge: same surface as the readout, the UI's own accent for the needle. */
+.fq-vu {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-end;
+  justify-content: center;
+  width: 108px;
+  padding: 6px 8px 5px;
+  border-radius: 8px;
+  background: var(--inset);
+  box-shadow: inset 0 0 0 1px var(--line-3);
+  overflow: hidden;
+}
+.fq-vu svg { display: block; width: 100%; height: auto; }
+.fq-vu-arc,
+.fq-vu-hot,
+.fq-vu-tick { fill: none; }
+.fq-vu-arc { stroke: var(--ink-3); stroke-width: 2; }
+.fq-vu-hot { stroke: var(--danger); stroke-width: 2; opacity: 0.85; }
+.fq-vu-tick { stroke: var(--ink-3); stroke-width: 1; }
+.fq-vu-tick.is-hot { stroke: var(--danger); }
+.fq-vu-needle line { stroke: var(--signal); stroke-width: 1.8; stroke-linecap: round; }
+.fq-vu-hub { fill: var(--signal); }
 
 .fq-dial {
   display: flex;
@@ -7115,7 +7168,8 @@ html[data-ui="frequency"] .pane-placeholder-head {
 @media (max-width: 860px) {
   .fq-brand-copy,
   .fq-sign,
-  .fq-meter {
+  .fq-meter,
+  .fq-vu {
     display: none;
   }
   .fq-top {

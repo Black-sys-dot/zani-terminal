@@ -1,3 +1,4 @@
+import { VU_SCALE, VU_SWEEP, vuPosition } from "../vu";
 import { reconcile, el } from "../dom";
 import { icons } from "../icons";
 import { callsign, relativeTime, type MCModel, type MCPane, type MCStatus, type MCWorkspace } from "./mission-control";
@@ -52,15 +53,15 @@ type Band = {
 };
 
 const STATUS_WORD: Record<MCStatus, string> = {
-  working: "Working",
-  waiting: "Needs you",
-  idle: "Idle",
-  connecting: "Linking",
-  starting: "Starting",
-  off: "Off",
-  exited: "Exited",
-  lost: "Signal lost",
-  missing: "No agent",
+  working: "On air",
+  waiting: "Calling you",
+  idle: "Standing by",
+  connecting: "Warming up",
+  starting: "Warming up",
+  off: "Off air",
+  exited: "Signed off",
+  lost: "No carrier",
+  missing: "No station",
 };
 
 const LIVE: ReadonlySet<MCStatus> = new Set([
@@ -99,6 +100,46 @@ function clip(text: string, max: number): string {
 }
 
 /** The brand mark: a tapered wave and its child in a lens, the theme's own motif. */
+/** Printed tuning scale: a tick every half MHz, taller every 2, numbered every 4. */
+function scaleMarks(): HTMLElement[] {
+  const marks: HTMLElement[] = [];
+  for (let half = 0; half <= 40; half += 1) {
+    const mhz = 88 + half / 2;
+    const kind = half % 8 === 0 ? "major" : half % 4 === 0 ? "mid" : half % 2 === 0 ? "whole" : "half";
+    const tick = el("i", { class: `fq-tick is-${kind}` });
+    tick.style.left = `${(half / 40) * 100}%`;
+    marks.push(tick);
+    if (kind === "major") {
+      const label = el("b", { class: "fq-tick-label", text: String(mhz) });
+      label.style.left = `${(half / 40) * 100}%`;
+      marks.push(label);
+    }
+  }
+  return marks;
+}
+
+/** A flat loudness gauge in the UI's own colours: a thin arc, a red zone, a needle. */
+function vuMeterSvg(): string {
+  const cx = 50;
+  const cy = 50;
+  const at = (r: number, pos: number): string => {
+    const a = ((-VU_SWEEP + pos * VU_SWEEP * 2) * Math.PI) / 180;
+    return `${(cx + r * Math.sin(a)).toFixed(2)} ${(cy - r * Math.cos(a)).toFixed(2)}`;
+  };
+  const zero = vuPosition(0);
+  let ticks = "";
+  for (const [db] of VU_SCALE) {
+    ticks += `<path class="fq-vu-tick${db > 0 ? " is-hot" : ""}" d="M ${at(32, vuPosition(db))} L ${at(36, vuPosition(db))}"/>`;
+  }
+  return `<svg viewBox="0 0 100 56" preserveAspectRatio="xMidYMid meet" focusable="false">
+    <path class="fq-vu-arc" d="M ${at(41, 0)} A 41 41 0 0 1 ${at(41, zero)}"/>
+    <path class="fq-vu-hot" d="M ${at(41, zero)} A 41 41 0 0 1 ${at(41, 1)}"/>
+    ${ticks}
+    <g class="fq-vu-needle" style="transform-box:view-box;transform-origin:${cx}px ${cy}px;transform:rotate(${-VU_SWEEP}deg)"><line x1="${cx}" y1="${cy}" x2="${cx}" y2="13"/></g>
+    <circle class="fq-vu-hub" cx="${cx}" cy="${cy}" r="3"/>
+  </svg>`;
+}
+
 function brandMark(): string {
   const wave = (cycles: number, amp: number, phase: number): string => {
     let d = "";
@@ -150,6 +191,9 @@ export class Frequency {
   private readonly lcd: HTMLElement;
   private readonly meterBars: HTMLElement[];
   private readonly meter: HTMLElement;
+  private readonly needle: HTMLElement;
+  private readonly vu: HTMLElement;
+  private readonly vuNeedle: SVGElement;
   private readonly power: HTMLButtonElement;
   private readonly powerIcon: HTMLElement;
   private readonly zenBtn: HTMLButtonElement;
@@ -256,11 +300,14 @@ export class Frequency {
       { passive: false },
     );
 
+    this.needle = el("i", { class: "fq-dial-needle" });
     const ruler = el("div", {
-      class: "fq-ruler",
+      class: "fq-scale",
       attrs: { "aria-hidden": "true" },
-      children: ["88", "92", "96", "100", "104", "108"].map((mark) => el("span", { text: mark })),
+      children: [el("div", { class: "fq-scale-track", children: [...scaleMarks(), this.needle] })],
     });
+    this.vu = el("div", { class: "fq-vu", html: vuMeterSvg(), attrs: { "aria-hidden": "true", title: "Loudness of what is playing on this computer" } });
+    this.vuNeedle = this.vu.querySelector<SVGElement>(".fq-vu-needle")!;
 
     this.face = el("header", {
       class: "fq-face",
@@ -280,6 +327,7 @@ export class Frequency {
               ],
             }),
             this.lcd,
+            this.vu,
             el("div", {
               class: "fq-tools",
               children: [
@@ -390,8 +438,26 @@ export class Frequency {
       return;
     }
     if (this.seeking) return;
-    this.mhz.textContent = mhz;
+    this.showMhz(mhz);
     this.sign.textContent = sign;
+  }
+
+  /** The digits and the needle always say the same frequency. */
+  private showMhz(text: string): void {
+    this.mhz.textContent = text;
+    const value = Number.parseFloat(text);
+    if (Number.isFinite(value)) {
+      this.needle.style.left = `${((Math.min(108, Math.max(88, value)) - 88) / 20) * 100}%`;
+      this.needle.classList.add("is-on");
+    } else {
+      this.needle.classList.remove("is-on");
+    }
+  }
+
+  /** Needle on the loudness meter, 0 (rest) to 1 (full scale). */
+  setVu(value: number): void {
+    const v = Math.max(0, Math.min(1, value));
+    this.vuNeedle.style.transform = `rotate(${(-VU_SWEEP + v * VU_SWEEP * 2).toFixed(2)}deg)`;
   }
 
   private runSeek(): void {
@@ -409,15 +475,15 @@ export class Frequency {
         if (Number.isFinite(from) && Number.isFinite(to)) {
           const eased = 1 - (1 - t) ** 3;
           const v = from + (to - from) * eased + Math.sin(t * 20) * (1 - t) * 1.4;
-          this.mhz.textContent = Math.min(108, Math.max(88, v)).toFixed(1);
+          this.showMhz(Math.min(108, Math.max(88, v)).toFixed(1));
         } else {
-          this.mhz.textContent = mhz;
+          this.showMhz(mhz);
         }
         this.sign.textContent = scramble(sign, t);
         this.seekFrame = requestAnimationFrame(step);
         return;
       }
-      this.mhz.textContent = mhz;
+      this.showMhz(mhz);
       this.sign.textContent = sign;
       this.seeking = false;
       this.lcd.classList.remove("is-seeking");
@@ -458,7 +524,7 @@ export class Frequency {
     const more = waiting.length > 1 ? `  +${waiting.length - 1}` : "";
     this.incoming.replaceChildren(
       el("i"),
-      el("span", { text: `INCOMING  ${callsign(first.pane.agentName, first.index)} needs you${more}` }),
+      el("span", { text: `CALLING  ${callsign(first.pane.agentName, first.index)}${more}` }),
     );
     this.incoming.classList.add("is-on");
   }

@@ -810,6 +810,7 @@ const PLAYBACK_BANDS = [70, 160, 400, 1000, 2500, 6000, 12000];
 const playbackWanted = new Set();
 let playbackChild = null;
 let playbackBuf = Buffer.alloc(0);
+let playbackSilent = 0;
 let playbackDevice = "";
 let playbackRestart = null;
 let playbackStarting = false;
@@ -910,6 +911,15 @@ function playbackFrame(samples) {
   return { level: punch, rms, bands, wave, spectrum: playbackSpectrum(samples, punch) };
 }
 
+/** True if some window that asked for playback frames can actually be seen. */
+function playbackVisible() {
+  for (const win of BrowserWindow.getAllWindows()) {
+    if (!playbackWanted.has(win.webContents.id) || win.webContents.isDestroyed()) continue;
+    if (win.isVisible() && !win.isMinimized()) return true;
+  }
+  return false;
+}
+
 function sendPlayback(frame) {
   for (const win of BrowserWindow.getAllWindows()) {
     if (!playbackWanted.has(win.webContents.id) || win.webContents.isDestroyed()) continue;
@@ -930,6 +940,7 @@ function stopPlayback() {
   const child = playbackChild;
   playbackChild = null;
   playbackBuf = Buffer.alloc(0);
+  playbackSilent = 0;
   playbackDevice = "";
   if (!child) return;
   child.stdout.removeAllListeners();
@@ -966,9 +977,27 @@ function ensurePlayback() {
       const need = 1024 * 2;
       if (playbackBuf.length < need) return;
       if (playbackBuf.length > need * 6) playbackBuf = playbackBuf.subarray(playbackBuf.length - need * 2);
+      // Nobody can see the waves (minimized or hidden): drain the pipe, skip the maths.
+      if (!playbackVisible()) {
+        playbackBuf = playbackBuf.subarray(need);
+        return;
+      }
       const samples = new Float32Array(1024);
-      for (let i = 0; i < 1024; i += 1) samples[i] = playbackBuf.readInt16LE(i * 2) / 32768;
+      let power = 0;
+      for (let i = 0; i < 1024; i += 1) {
+        const v = playbackBuf.readInt16LE(i * 2) / 32768;
+        samples[i] = v;
+        power += v * v;
+      }
       playbackBuf = playbackBuf.subarray(need);
+      // Silence: after about 1.5 s of it send one frame in eight (enough for the
+      // waves to settle) instead of analysing and posting 21 empty frames a second.
+      if (Math.sqrt(power / 1024) < 0.0006) {
+        playbackSilent += 1;
+        if (playbackSilent > 32 && playbackSilent % 8 !== 0) return;
+      } else {
+        playbackSilent = 0;
+      }
       sendPlayback(playbackFrame(samples));
     });
     child.on("exit", () => {
