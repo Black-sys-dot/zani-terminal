@@ -9,6 +9,10 @@ export type ShortcutActions = {
   board?: () => void;
   /** "/" outside text fields; return true if handled. */
   find?: () => boolean;
+  /** Frequency: move the dial. Runs even while a terminal is focused. */
+  tune?: (delta: number) => void;
+  /** Frequency: scan to the next station that needs you. */
+  scan?: () => void;
 };
 
 export function installShortcuts(actions: ShortcutActions): () => void {
@@ -43,6 +47,16 @@ export function installShortcuts(actions: ShortcutActions): () => void {
     if (mod && event.shiftKey && key === "b" && actions.board) {
       event.preventDefault();
       actions.board();
+      return;
+    }
+    if (mod && event.shiftKey && actions.tune && (event.key === "ArrowLeft" || event.key === "ArrowRight")) {
+      event.preventDefault();
+      actions.tune(event.key === "ArrowLeft" ? -1 : 1);
+      return;
+    }
+    if (mod && event.shiftKey && key === "s" && actions.scan) {
+      event.preventDefault();
+      actions.scan();
       return;
     }
     if (mod && event.shiftKey && key === "z") {

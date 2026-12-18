@@ -31,7 +31,7 @@ export type DensityMode = "compact" | "balanced" | "spacious";
  * palettes, dark/light, density and font size apply on top of every UI theme.
  * See docs/ui-themes.md for the roadmap and how to add one.
  */
-export type UIThemeId = "classic" | "mission-control";
+export type UIThemeId = "classic" | "mission-control" | "frequency";
 
 export type UIThemeSpec = {
   id: UIThemeId;
@@ -56,7 +56,19 @@ export const UI_THEMES: readonly UIThemeSpec[] = [
     description: "A live board of every agent across your workspaces: who is working, who needs your approval, and what each one printed last. Agents and workspaces get generated emblems instead of uploaded logos.",
     highlights: ["Live board & \"Needs you\" lane", "Desktop alerts & agent dock", "Generated emblems"],
   },
+  {
+    id: "frequency",
+    name: "Frequency",
+    tagline: "Tune one agent. Hear the rest.",
+    description: "A radio receiver. One terminal fills the speaker. Every other agent is a station on the dial, and a ticker carries what you are not hearing.",
+    highlights: ["One station in the speaker", "Dial across every agent", "Wire ticker"],
+  },
 ];
+
+/** Frequency wave-splitting sensitivity (0–100, stored under its old merge name). Song-relative; 100 keeps one wave. */
+export const FREQUENCY_MERGE_THRESHOLD_DEFAULT = 68;
+export const FREQUENCY_MERGE_THRESHOLD_MIN = 15;
+export const FREQUENCY_MERGE_THRESHOLD_MAX = 100;
 
 export type UIPreferences = {
   uiTheme: UIThemeId;
@@ -65,6 +77,8 @@ export type UIPreferences = {
   density: DensityMode;
   terminalFontSize: number;
   zenMode: boolean;
+  /** Only used when uiTheme is frequency; percent of max playback level. */
+  frequencyMergeThreshold: number;
 };
 
 export type ThemeSpec = {
@@ -649,7 +663,18 @@ export const DEFAULT_PREFS: UIPreferences = {
   density: "balanced",
   terminalFontSize: 13,
   zenMode: false,
+  frequencyMergeThreshold: FREQUENCY_MERGE_THRESHOLD_DEFAULT,
 };
+
+export function normalizeFrequencyMergeThreshold(raw: unknown): number {
+  if (typeof raw !== "number" || Number.isNaN(raw)) return FREQUENCY_MERGE_THRESHOLD_DEFAULT;
+  return Math.round(
+    Math.max(
+      FREQUENCY_MERGE_THRESHOLD_MIN,
+      Math.min(FREQUENCY_MERGE_THRESHOLD_MAX, raw),
+    ),
+  );
+}
 
 export function normalizePreferences(raw: unknown): UIPreferences {
   if (!raw || typeof raw !== "object") return { ...DEFAULT_PREFS };
@@ -683,6 +708,7 @@ export function normalizePreferences(raw: unknown): UIPreferences {
     density: validDensity,
     terminalFontSize: fontSize,
     zenMode: Boolean(parsed.zenMode),
+    frequencyMergeThreshold: normalizeFrequencyMergeThreshold(parsed.frequencyMergeThreshold),
   };
 }
 
