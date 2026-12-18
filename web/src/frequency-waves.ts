@@ -8,6 +8,7 @@
 // Everything is drawn quietly on purpose: it sits behind terminal text, so
 // strokes stay thin, alphas stay low, and nothing glows or blends to white.
 
+import { rmsDb, vuPosition } from "./vu";
 import { FREQUENCY_MERGE_THRESHOLD_DEFAULT, normalizeFrequencyMergeThreshold } from "./themes";
 
 const BINS = 48;
@@ -54,6 +55,18 @@ const smooth = (t: number): number => {
   return x * x * (3 - 2 * x);
 };
 
+type Grid = {
+  width: number;
+  xs: number[];
+  env: number[];
+  /** Index into the waveform for each sample. */
+  wi: number[];
+  /** Every other sample, for the soft waves behind the parent. */
+  cidx: number[];
+  cxs: number[];
+  cenv: number[];
+};
+
 type Branch = {
   on: boolean;
   onAt: number;
@@ -97,6 +110,16 @@ export class FrequencyWaves {
 
   // Intensity, relative to this song.
   private bassEma = 0;
+  private grid: Grid | null = null;
+  private wsBuf: number[] = [];
+  private lastFrameAt = 0;
+  // Loudness meter: where the needle wants to be and where it is (0..1).
+  private vuTarget = 0;
+  private vuPower = 0;
+  private vuRef: number | null = null;
+  private vuNow = 0;
+  private vuShown = 0;
+  private meterSink: ((value: number) => void) | null = null;
   private feel = 0;
   private rel = 0;
   private flashes: Flash[] = [];
@@ -191,6 +214,22 @@ export class FrequencyWaves {
     this.kick();
   }
 
+  /** Where the loudness needle goes (the face draws it). */
+  setMeterSink(fn: ((value: number) => void) | null): void {
+    this.meterSink = fn;
+    this.vuShown = -1;
+  }
+
+  /** One tick of needle ballistics: a real meter rises and falls at the same pace. */
+  private stepVu(): void {
+    this.vuNow += (this.vuTarget - this.vuNow) * 0.15;
+    if (Math.abs(this.vuNow - this.vuTarget) < 0.002) this.vuNow = this.vuTarget;
+    if (Math.abs(this.vuNow - this.vuShown) > 0.003 || (this.vuNow === 0 && this.vuShown !== 0)) {
+      this.vuShown = this.vuNow;
+      this.meterSink?.(this.vuNow);
+    }
+  }
+
   /** A station needs you: rings and a flare in the alert colour, music or not. */
   alert(): void {
     if (!this.active || this.reduced) return;
@@ -216,6 +255,12 @@ export class FrequencyWaves {
       this.targetLevel = 0;
       this.level = 0;
       this.bassEma = 0;
+      this.vuTarget = 0;
+      this.vuPower = 0;
+      this.vuRef = null;
+      this.vuNow = 0;
+      this.meterSink?.(0);
+      this.vuShown = 0;
       this.feel = 0;
       this.rel = 0;
       this.flashes = [];
@@ -260,6 +305,19 @@ export class FrequencyWaves {
     this.wave = frame.wave;
 
     this.fillSpectrum(frame);
+    // A VU meter reads averaged power (~300 ms), not the peaks of single frames.
+    const rms = frame.rms !== undefined ? frame.rms : instant * 0.12;
+    this.vuPower += (rms * rms - this.vuPower) * 0.3;
+    // 0 VU is this song's own recent average loudness plus 3 dB, so an
+    // ordinary passage sits near -3 and the loud parts reach the red zone,
+    // whatever volume the player happens to be at.
+    const db = rmsDb(Math.sqrt(this.vuPower));
+    if (db > -50) {
+      this.vuRef = this.vuRef === null ? db : this.vuRef + (db - this.vuRef) * 0.004;
+      this.vuTarget = vuPosition(db - this.vuRef - 3);
+    } else {
+      this.vuTarget = 0;
+    }
 
     // Loudness in dB (-50..-10 mapped to 0..1). `level` saturates near 1 on
     // ordinary music, the raw RMS keeps its real range.
@@ -417,11 +475,19 @@ export class FrequencyWaves {
       this.draw(0);
       return;
     }
-    const loop = () => {
+    const loop = (now: number) => {
       if (!this.active || document.hidden) {
         this.frame = 0;
         return;
       }
+      // Animation speeds are per frame, so hold the pace near 60 fps: a
+      // 120 or 144 Hz screen would otherwise run it 2-2.4x too fast and
+      // cost 2-2.4x as much.
+      if (now - this.lastFrameAt < 15) {
+        this.frame = requestAnimationFrame(loop);
+        return;
+      }
+      this.lastFrameAt = now;
       this.ease();
       this.draw(1);
       if (this.sleeping) {
@@ -488,7 +554,8 @@ export class FrequencyWaves {
   private resize(): void {
     const rect = this.canvas.parentElement?.getBoundingClientRect();
     if (!rect) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    // Faint thin lines gain nothing from a 2x canvas: 1.5x is 44% fewer pixels.
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     const width = Math.max(1, Math.round(rect.width));
     const height = Math.max(1, Math.round(rect.height));
     this.width = width;
@@ -560,11 +627,13 @@ export class FrequencyWaves {
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
 
+    if (advance) this.stepVu();
+
     if (idle) {
       this.strokeFlat(height * 0.5, "signal", 0.18);
       // Alerts still play in silence: rings and the flare ride a flat line.
       if (live) this.drawFlashes(width, height, [0, width], [height * 0.5, height * 0.5], [0, 0]);
-      if (advance && !live && this.level < 0.03 && this.childrenSettled() && this.specQuiet()) this.sleeping = true;
+      if (advance && !live && this.level < 0.03 && this.childrenSettled() && this.specQuiet() && this.vuNow === 0) this.sleeping = true;
       return;
     }
     this.drawWaves(width, height, advance > 0);
@@ -598,6 +667,29 @@ export class FrequencyWaves {
     return (a * 0.8 + b) * scale;
   }
 
+  /** Sample positions and the edge envelope. They only change with the width. */
+  private gridFor(width: number): Grid {
+    if (this.grid && this.grid.width === width) return this.grid;
+    const step = Math.max(3, Math.round(width / 200));
+    const xs: number[] = [];
+    const env: number[] = [];
+    const wi: number[] = [];
+    const wlen = this.waveEase.length;
+    for (let x = 0; x <= width + step; x += step) {
+      const px = Math.min(width, x);
+      const u = px / width;
+      xs.push(px);
+      env.push(Math.sin(Math.PI * u) ** 0.75);
+      wi.push(Math.min(wlen - 1, Math.round(u * (wlen - 1))));
+    }
+    const cidx: number[] = [];
+    for (let i = 0; i < xs.length; i += 2) cidx.push(i);
+    if (cidx[cidx.length - 1] !== xs.length - 1) cidx.push(xs.length - 1);
+    this.wsBuf = new Array(xs.length).fill(0);
+    this.grid = { width, xs, env, wi, cidx, cxs: cidx.map((i) => xs[i]), cenv: cidx.map((i) => env[i]) };
+    return this.grid;
+  }
+
   private drawWaves(width: number, height: number, advance: boolean): void {
     const { ctx } = this;
     // The wave's weight follows how intense the song is right now, plus the
@@ -625,18 +717,12 @@ export class FrequencyWaves {
     const seek = this.seekAmt;
     const calm = Math.max(Math.min(1, life * 2.2), seek);
     const scale = height * (0.09 + punch * 0.22 + (L + H) * 0.07) * calm + seek * height * 0.04;
-    const step = Math.max(3, Math.round(width / 200));
+    // The parent is sampled finely (it carries the audio's detail); the soft
+    // waves behind it are smooth, so they use every other point.
+    const { xs, env, wi, cxs, cenv, cidx } = this.gridFor(width);
     const wv = this.waveEase;
-    const xs: number[] = [];
-    const env: number[] = [];
-    const ws: number[] = [];
-    for (let x = 0; x <= width + step; x += step) {
-      const px = Math.min(width, x);
-      const u = px / width;
-      xs.push(px);
-      env.push(Math.sin(Math.PI * u) ** 0.75);
-      ws.push(wv[Math.min(wv.length - 1, Math.round(u * (wv.length - 1)))]);
-    }
+    const ws = this.wsBuf;
+    for (let i = 0; i < xs.length; i += 1) ws[i] = wv[wi[i]];
     const t = this.tick;
     const parent = xs.map((px, i) => {
       const u = px / width;
@@ -658,15 +744,15 @@ export class FrequencyWaves {
       const lag = j * 0.75;
       const amp = 0.82 ** j;
       const drift = (j % 2 === 0 ? -1 : 1) * j * height * 0.014;
-      const ys = xs.map(
+      const ys = cxs.map(
         (px, i) =>
-          mid + drift * env[i] + this.parentAt(px / width, this.phaseP - lag, this.phaseQ + lag * 0.8, 0, scale * amp) * env[i],
+          mid + drift * cenv[i] + this.parentAt(px / width, this.phaseP - lag, this.phaseQ + lag * 0.8, 0, scale * amp) * cenv[i],
       );
       ctx.strokeStyle = this.tone.signal;
       ctx.lineWidth = 1.1;
       ctx.globalAlpha = this.a((0.3 - j * 0.07) * (0.6 + punch * 0.5));
       ctx.beginPath();
-      smoothThrough(ctx, xs, ys, false);
+      smoothThrough(ctx, cxs, ys, false);
       ctx.stroke();
     }
 
@@ -680,13 +766,13 @@ export class FrequencyWaves {
       const own = height * (0.06 + child.energy * 0.17) * calm;
       const key = CHILD_COLORS[k];
       const ys: number[] = [];
-      for (let i = 0; i < xs.length; i += 1) {
-        const u = xs[i] / width;
+      for (let i = 0; i < cxs.length; i += 1) {
+        const u = cxs[i] / width;
         const c =
           Math.sin(TAU * (1.6 + k * 0.85) * u + child.phase) * (0.35 + child.energy) +
           Math.sin(TAU * (3.3 + k * 1.3) * u - child.phase * 0.7) * (0.1 + child.energy) * 0.45;
-        const target = c * own * env[i] + lane * Math.sqrt(env[i]);
-        ys.push(mid + lerp(parent[i], target, amt));
+        const target = c * own * cenv[i] + lane * Math.sqrt(cenv[i]);
+        ys.push(mid + lerp(parent[cidx[i]], target, amt));
       }
 
       for (let g = GRAND - 1; g >= 0; g -= 1) {
@@ -697,34 +783,29 @@ export class FrequencyWaves {
         const glane = height * 0.05 * gdir * (1 + Math.floor(g / 2) * 0.5);
         const gown = height * (0.025 + child.energy * 0.07) * calm;
         const gys: number[] = [];
-        for (let i = 0; i < xs.length; i += 1) {
-          const u = xs[i] / width;
+        for (let i = 0; i < cxs.length; i += 1) {
+          const u = cxs[i] / width;
           const c =
             Math.sin(TAU * (2.4 + k * 0.7 + g * 1.1) * u + branch.phase) * (0.4 + child.energy) +
             Math.sin(TAU * (5.1 + g * 1.7) * u - branch.phase * 0.6) * 0.18;
-          gys.push(ys[i] + gAmt * (c * gown * env[i] + glane * Math.sqrt(env[i])));
+          gys.push(ys[i] + gAmt * (c * gown * cenv[i] + glane * Math.sqrt(cenv[i])));
         }
         ctx.strokeStyle = this.tone[key];
         ctx.lineWidth = 1;
         ctx.globalAlpha = this.a((0.14 + child.energy * 0.16) * Math.sqrt(gAmt) * Math.sqrt(amt));
         ctx.beginPath();
-        smoothThrough(ctx, xs, gys, false);
+        smoothThrough(ctx, cxs, gys, false);
         ctx.stroke();
-        this.drawComets(k, g, xs, gys);
+        this.drawComets(k, g, cxs, gys);
       }
 
       ctx.strokeStyle = this.tone[key];
-      ctx.lineWidth = 5;
-      ctx.globalAlpha = this.a(0.06 * amt);
-      ctx.beginPath();
-      smoothThrough(ctx, xs, ys, false);
-      ctx.stroke();
       ctx.lineWidth = 1.5;
       ctx.globalAlpha = this.a((0.34 + child.energy * 0.3) * Math.sqrt(amt));
       ctx.beginPath();
-      smoothThrough(ctx, xs, ys, false);
+      smoothThrough(ctx, cxs, ys, false);
       ctx.stroke();
-      this.drawComets(k, -1, xs, ys);
+      this.drawComets(k, -1, cxs, ys);
     }
 
     // Parent
