@@ -15,7 +15,8 @@ session handling or the backend.
 |---|---|---|
 | **Classic** | Shipped | The original Discord-style layout: workspace rail, channel drawer, terminal grid. Kept as-is. |
 | **Mission Control** | Shipped (first version) | Every agent is a live card on a board; click one to open its terminal full-size. |
-| **Zani Companion** | Next | Built around the Zani character art. |
+| **Frequency** | Shipped (first version, v2) | A radio receiver: one terminal in the speaker, every other agent a station on the dial. |
+| **Zani Companion** | Parked | Built around the Zani character art. The café direction was dropped. |
 | **Retro OS** | Parked for later | 90s desktop with draggable agent windows. |
 
 ## How to add a theme
@@ -72,7 +73,19 @@ token counters per card, drag cards to reorder, replaying a session's earlier
 output when the board first connects to it (the backend does not keep it
 today).
 
-### Zani Companion (next)
+### Frequency (shipped, v2)
+- The screen is a receiver. The tuned agent fills the speaker; the others are stations on a dial, grouped into bands (workspaces).
+- Left and right, or Ctrl+Shift+← / →, move the needle. Click a station to tune it. A station that needs you pulses.
+- The wire under the speaker scrolls the last line from every station you are not hearing. Click a line to tune there.
+- Colour palettes still paint the terminal. The receiver is type, lamps and a scale: no illustration.
+- The speaker is glass, started or not. Behind it, faint palette carriers sit almost flat in silence and jump with laptop playback (speaker monitor, not the microphone). One parent wave sits on the dial. As the song gets more intense *relative to its own last ~40 s* (a decayed histogram of its real loudness in dB, so no per-song tuning; a flat, constantly loud track falls back to an absolute scale instead of amplifying noise) up to four child waves peel off the parent one by one, each riding its own slice of the spectrum in a palette colour, and glide back into it as the song calms. Each child can in turn throw off up to two fainter waves of its own at bigger moments (a small family tree). Between moments the stage is kept alive by faint phase-lagged echo strands behind the parent. There is deliberately no grid, particles or glow: every mark on the receiver either carries information (status lamps, activity bars, the dial position) or is gone. Short bright flashes mark real events: a comet races along a wave the moment it splits off (children launch one after another), a bass hit sends two thin energy pulses running outward along the parent from its strongest swing, and a song peak makes the parent flare in colour. Flashes are neon (additive) on dark palettes and deep ink on light ones, and the carriers are strengthened on light pages so they read there too (all skipped under reduced motion). The Settings slider ("Wave splitting") is the sensitivity: lower splits sooner and more, 100% keeps a single wave. Everything is deliberately quiet: thin strokes, low alpha, no glow or blend modes, so terminal text stays in front.
+- Tuning is an event: the MHz digits spin to the new frequency, the callsign decodes letter by letter, the main wave breaks into static and settles, and the speaker fades in (all skipped under reduced motion).
+- **Scan** (button, Ctrl+Shift+S, palette): jumps to the next station that needs you, else one that finished while you were away, else says so in the LCD.
+- **Incoming**: when a station starts waiting for you, a red "INCOMING" pill appears in the LCD (click to tune; `+N` when several), the logo mark turns red, and the waves throw red rings and flare, even in silence.
+- The logo mark is the theme's own motif: a tapered parent wave and its child in a lens.
+- Zen mode hides the dial and the wire. The carriers stay visible whenever Frequency is the layout.
+
+### Zani Companion (parked)
 - The art in `assets/` (`zani_soul_hero`, `zani_backdrop`, `zani_frame`,
   `zani_act`, `zani_threshold`…) becomes the backdrop and pane frames.
 - Zani reacts to what the agents are doing: working, all done, something

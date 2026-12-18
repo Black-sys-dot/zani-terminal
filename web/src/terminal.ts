@@ -25,9 +25,28 @@ function cssVar(name: string, fallback: string): string {
   return value || fallback;
 }
 
+function withAlpha(color: string, alpha: number): string {
+  const hex = color.match(/^#([\da-f]{6})$/i);
+  if (hex) {
+    const n = Number.parseInt(hex[1], 16);
+    return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
+  }
+  const short = color.match(/^#([\da-f]{3})$/i);
+  if (short) {
+    const [r, g, b] = short[1].split("").map((channel) => Number.parseInt(channel + channel, 16));
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  return color;
+}
+
 function terminalTheme() {
+  const bg = cssVar("--term-bg", "#0a0b0e");
+  // Frequency, while an agent is on: the glyph canvas stays translucent so
+  // the waves behind the speaker show through empty cells, but dim enough that
+  // text stays in front.
+  const background = document.body.classList.contains("fq-carrier") ? withAlpha(bg, 0.58) : bg;
   return {
-    background: cssVar("--term-bg", "#0a0b0e"),
+    background,
     foreground: cssVar("--term-fg", "#ece6d8"),
     cursor: cssVar("--signal", "#e4b15a"),
     cursorAccent: cssVar("--signal-ink", "#1c1408"),

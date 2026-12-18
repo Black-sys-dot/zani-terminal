@@ -4,8 +4,11 @@ import { fillWorkspaceAvatar } from "./components/avatar";
 import { CommandPalette, type PaletteItem } from "./components/command-palette";
 import { FormDialog } from "./components/dialog";
 import { GuildRail } from "./components/guild-rail";
+import { Frequency } from "./components/frequency";
+import { FrequencyWaves } from "./frequency-waves";
 import {
   MissionControl,
+  type MCModel,
   type MCPane,
   type MCStatus,
   type MCWorkspace,
@@ -259,6 +262,7 @@ function buildHelpDialog(): HTMLDialogElement {
     [["Ctrl", ","], "Open Settings"],
     [["Ctrl", "Shift", "Z"], "Toggle Zen mode"],
     [["Ctrl", "Shift", "B"], "Mission Control: board ↔ terminals"],
+    [["Ctrl", "Shift", "← →"], "Frequency: tune the dial"],
     [["Ctrl", "Tab"], "Next workspace"],
     [["Ctrl", "Shift", "Tab"], "Previous workspace"],
     [["Alt", "1–9"], "Jump to a workspace"],
@@ -316,8 +320,12 @@ class HarnessApp {
   private readonly commandPalette: CommandPalette;
   private readonly helpDialog: HTMLDialogElement;
   private readonly mission: MissionControl;
+  private readonly frequency: Frequency;
+  private readonly waves: FrequencyWaves;
   /** Mission Control: board (true) or a workspace's terminals (false). */
   private boardOpen = true;
+  /** Frequency: the station currently in the speaker. */
+  private tuned: { workspaceId: string; index: number } | null = null;
   private boardTimer: number | null = null;
   private missionFrame: number | null = null;
   /** Pane the board maximised when opening it, restored on return. */
@@ -410,6 +418,8 @@ class HarnessApp {
     this.zenBtn = must<HTMLButtonElement>(root, "#zen-btn");
     this.zenExitBtn = must<HTMLButtonElement>(root, "#zen-exit-btn");
     this.stage = must<HTMLElement>(root, "#stage");
+    this.waves = new FrequencyWaves(this.stage);
+    this.waves.setMergeThresholdPercent(this.prefs.frequencyMergeThreshold);
     this.emptyState = must<HTMLElement>(root, "#empty-state");
     this.heroProject = must<HTMLElement>(root, "#hero-project");
     this.heroThemeBar = must<HTMLElement>(root, "#hero-theme-bar");
@@ -528,10 +538,28 @@ class HarnessApp {
       onPalette: () => this.openCommandPalette(),
       onSettings: () => this.openSettings(),
     });
+    this.frequency = new Frequency({
+      onTune: (id, index) => this.tuneTo(id, index),
+      onTuneBy: (delta) => this.tuneBy(delta),
+      onPower: () => this.powerTuned(),
+      onEditBand: (id) => {
+        const workspace = this.store.get().workspaces.find((item) => item.id === id);
+        if (workspace) this.openEditWorkspace(workspace);
+      },
+      onNewWorkspace: () => void this.openWorkspaceDialog(),
+      onPalette: () => this.openCommandPalette(),
+      onSettings: () => this.openSettings(),
+      onZen: () => this.toggleZenMode(),
+      onScan: () => this.scanStations(),
+      onSeek: () => this.onSeek(),
+      onAlert: () => this.waves.alert(),
+    });
     const main = must<HTMLElement>(root, ".main");
     main.prepend(this.mission.bar);
     this.stage.after(this.mission.board);
     this.mission.bar.after(this.mission.dock);
+    main.prepend(this.frequency.face);
+    this.stage.after(this.frequency.ticker);
     document.body.append(
       this.agentDialog.element,
       this.cwdDialog.element,
@@ -584,6 +612,12 @@ class HarnessApp {
         if (!this.isMission() || !this.boardOpen) return false;
         this.mission.focusSearch();
         return true;
+      },
+      tune: (delta) => {
+        if (this.isFrequency()) this.tuneBy(delta);
+      },
+      scan: () => {
+        if (this.isFrequency()) this.scanStations();
       },
     });
 
@@ -1211,9 +1245,12 @@ class HarnessApp {
     this.render(this.store.get());
     this.refreshWorkspaceChrome();
     for (const pane of runtime.panes) pane.terminal?.refresh();
+    const tunedHere =
+      this.isFrequency() && this.tuned?.workspaceId === id ? this.tuned.index : null;
     requestAnimationFrame(() => {
       for (const pane of runtime.panes) pane.terminal?.show(false);
-      runtime.panes.find((pane) => pane.terminal)?.terminal?.show(true);
+      const preferred = tunedHere !== null ? runtime.panes[tunedHere] : undefined;
+      (preferred ?? runtime.panes.find((pane) => pane.terminal))?.terminal?.show(true);
     });
     document.body.classList.remove("nav-open");
     if (leaveBoard) this.syncUiTheme();
@@ -2246,13 +2283,21 @@ class HarnessApp {
     return this.prefs.uiTheme === "mission-control";
   }
 
+  private isFrequency(): boolean {
+    return this.prefs.uiTheme === "frequency";
+  }
+
   /** Apply the current UI theme's layout state (called on boot and on change). */
   private syncUiTheme(): void {
-    const mission = this.isMission();
-    const boardVisible = mission && this.boardOpen;
-    document.body.classList.toggle("mc-board-open", boardVisible);
-    if (mission) {
-      // Board and dock both show every live agent: keep them connected and ticking.
+    const overview = this.isMission() || this.isFrequency();
+    document.body.classList.toggle("mc-board-open", this.isMission() && this.boardOpen);
+    if (!this.isFrequency()) {
+      for (const runtime of this.workspaceViews.values()) {
+        for (const pane of runtime.panes) pane.container.classList.remove("is-on-air");
+      }
+    }
+    if (overview) {
+      // Both overviews show agents that are not on screen: keep them connected.
       this.mountRunningWorkspaces();
       if (this.boardTimer === null) {
         this.boardTimer = window.setInterval(() => {
@@ -2263,7 +2308,9 @@ class HarnessApp {
       window.clearInterval(this.boardTimer);
       this.boardTimer = null;
     }
-    this.renderMission();
+    if (this.isMission()) this.renderMission();
+    if (this.isFrequency()) this.renderFrequency();
+    else this.syncCarrier();
     // The stage was hidden or resized: refit the visible terminals.
     requestAnimationFrame(() => {
       const active = this.activeWorkspace();
@@ -2350,15 +2397,155 @@ class HarnessApp {
   }
 
   private scheduleMission(): void {
-    if (!this.isMission() || this.missionFrame !== null) return;
+    if ((!this.isMission() && !this.isFrequency()) || this.missionFrame !== null) return;
     this.missionFrame = requestAnimationFrame(() => {
       this.missionFrame = null;
-      this.renderMission();
+      if (this.isMission()) this.renderMission();
+      if (this.isFrequency()) this.renderFrequency();
     });
   }
 
   private renderMission(): void {
     if (!this.isMission()) return;
+    this.mission.render(this.buildOverview());
+  }
+
+  private renderFrequency(): void {
+    if (!this.isFrequency()) return;
+    const before = this.tunedKey();
+    this.ensureTuned();
+    const after = this.tunedKey();
+    this.applyOnAir();
+    this.frequency.render({ ...this.buildOverview(), tunedKey: after || null });
+    this.syncCarrier();
+    if (before !== after && this.tuned) {
+      const pane = this.workspaceViews.get(this.tuned.workspaceId)?.panes[this.tuned.index];
+      requestAnimationFrame(() => {
+        pane?.terminal?.refresh();
+        pane?.terminal?.show(true);
+      });
+    }
+  }
+
+  private tunedKey(): string {
+    return this.tuned ? `${this.tuned.workspaceId}:${this.tuned.index}` : "";
+  }
+
+  /** Keep a station selected on the active band. */
+  private ensureTuned(): void {
+    const state = this.store.get();
+    const workspace = state.workspaces.find((item) => item.id === state.activeWorkspaceId);
+    if (!workspace) {
+      this.tuned = null;
+      return;
+    }
+    if (this.tuned?.workspaceId === workspace.id && this.tuned.index < workspace.slots) return;
+    let index = 0;
+    const runtime = this.workspaceViews.get(workspace.id);
+    const sessions = this.sessionsByWorkspace.get(workspace.id);
+    for (let i = 0; i < workspace.slots; i += 1) {
+      const pane = runtime?.panes[i];
+      if (pane?.terminal || pane?.starting || sessions?.has(i)) {
+        index = i;
+        break;
+      }
+    }
+    this.tuned = { workspaceId: workspace.id, index };
+  }
+
+  /** Glass speaker and carriers for the whole Frequency layout. */
+  private syncCarrier(): void {
+    const on = this.isFrequency();
+    const changed = document.body.classList.contains("fq-carrier") !== on;
+    document.body.classList.toggle("fq-carrier", on);
+    this.waves.setActive(on);
+    if (!changed) return;
+    for (const runtime of this.workspaceViews.values()) {
+      for (const pane of runtime.panes) pane.terminal?.applyAppearance(this.prefs.terminalFontSize);
+    }
+  }
+
+  private applyOnAir(): void {
+    const key = this.tunedKey();
+    for (const runtime of this.workspaceViews.values()) {
+      for (const pane of runtime.panes) {
+        pane.container.classList.toggle("is-on-air", `${runtime.workspace.id}:${pane.index}` === key);
+      }
+    }
+  }
+
+  private tuneTo(workspaceId: string, index: number): void {
+    const workspace = this.store.get().workspaces.find((item) => item.id === workspaceId);
+    if (!workspace || index < 0 || index >= workspace.slots) return;
+    this.tuned = { workspaceId, index };
+    if (this.store.get().activeWorkspaceId !== workspaceId) {
+      this.openWorkspace(workspaceId);
+      return;
+    }
+    this.renderFrequency();
+    const pane = this.workspaceViews.get(workspaceId)?.panes[index];
+    requestAnimationFrame(() => {
+      pane?.terminal?.refresh();
+      pane?.terminal?.show(true);
+    });
+  }
+
+  private tuneBy(delta: number): void {
+    const seats = this.store.get().workspaces.flatMap((workspace) =>
+      Array.from({ length: workspace.slots }, (_, index) => ({ id: workspace.id, index })),
+    );
+    if (!seats.length) return;
+    const current = this.tuned
+      ? seats.findIndex((seat) => seat.id === this.tuned?.workspaceId && seat.index === this.tuned?.index)
+      : 0;
+    const next = seats[(Math.max(0, current) + delta + seats.length) % seats.length];
+    if (!next) return;
+    this.tuneTo(next.id, next.index);
+  }
+
+  /** Radio scan: jump to the next station that needs you, else one that finished. */
+  private scanStations(): void {
+    const model = this.buildOverview();
+    const seats = model.workspaces.flatMap((workspace) =>
+      workspace.panes.map((pane) => ({ workspaceId: workspace.workspace.id, index: pane.index, pane })),
+    );
+    if (!seats.length) {
+      this.frequency.notice("No stations to scan");
+      return;
+    }
+    const here = this.tunedKey();
+    const start = Math.max(0, seats.findIndex((seat) => `${seat.workspaceId}:${seat.index}` === here));
+    const order = seats.map((_, i) => seats[(start + 1 + i) % seats.length]).filter((seat) => `${seat.workspaceId}:${seat.index}` !== here);
+    const target =
+      order.find((seat) => seat.pane.status === "waiting") ??
+      order.find((seat) => seat.pane.unseen && seat.pane.status === "idle");
+    if (!target) {
+      this.frequency.notice("Nothing else needs you");
+      return;
+    }
+    this.tuneTo(target.workspaceId, target.index);
+  }
+
+  /** The dial moved: static on the waves, a quick lock-in on the speaker. */
+  private onSeek(): void {
+    this.waves.seek();
+    this.stage.classList.add("fq-locking");
+    window.setTimeout(() => this.stage.classList.remove("fq-locking"), 520);
+  }
+
+  private powerTuned(): void {
+    const tuned = this.tuned;
+    if (!tuned) return;
+    const workspace = this.store.get().workspaces.find((item) => item.id === tuned.workspaceId);
+    if (!workspace) return;
+    const runtime = this.ensureWorkspaceRuntime(workspace);
+    const pane = runtime.panes[tuned.index];
+    if (!pane || pane.starting) return;
+    if (pane.terminal) this.stopPane(runtime, tuned.index);
+    else void this.startPane(workspace, tuned.index, runtime);
+  }
+
+  private buildOverview(): MCModel {
     const state = this.store.get();
     const agentsById = new Map(state.agents.map((agent) => [agent.id, agent]));
     const folderNames = new Map(this.workspaceFolders.map((folder) => [folder.id, folder.name]));
@@ -2366,7 +2553,10 @@ class HarnessApp {
     const liveSessions = new Set<string>();
     const workspaces: MCWorkspace[] = state.workspaces.map((workspace) => {
       // Panes on screen right now count as seen.
-      const onScreen = !this.boardOpen && workspace.id === state.activeWorkspaceId && !document.hidden;
+      const tunedHere = this.isFrequency() && this.tuned?.workspaceId === workspace.id;
+      const onScreen = this.isFrequency()
+        ? Boolean(tunedHere) && !document.hidden
+        : !this.boardOpen && workspace.id === state.activeWorkspaceId && !document.hidden;
       const runtime = this.workspaceViews.get(workspace.id);
       const restored = this.sessionsByWorkspace.get(workspace.id);
       const panes: MCPane[] = [];
@@ -2403,8 +2593,9 @@ class HarnessApp {
           const sessionId = pane?.session?.session_id;
           if (sessionId) {
             liveSessions.add(sessionId);
-            const visible =
-              onScreen && (runtime?.maximizedPane === null || runtime?.maximizedPane === index);
+            const visible = this.isFrequency()
+              ? Boolean(tunedHere) && this.tuned?.index === index && !document.hidden
+              : onScreen && (runtime?.maximizedPane === null || runtime?.maximizedPane === index);
             // First sighting is a baseline, with a short grace for the burst
             // a terminal prints as it connects: only later output counts as new.
             if (!this.seenAt.has(sessionId)) this.seenAt.set(sessionId, now + 3000);
@@ -2435,17 +2626,21 @@ class HarnessApp {
       if (!liveSessions.has(sessionId)) this.seenAt.delete(sessionId);
     }
     let focusedKey: string | null = null;
-    const activeRuntime = state.activeWorkspaceId ? this.workspaceViews.get(state.activeWorkspaceId) : undefined;
-    if (!this.boardOpen && activeRuntime) {
-      const index = activeRuntime.maximizedPane ?? (activeRuntime.panes.length === 1 ? 0 : null);
-      if (index !== null) focusedKey = `${activeRuntime.workspace.id}:${index}`;
+    if (this.isFrequency()) {
+      focusedKey = this.tunedKey() || null;
+    } else {
+      const activeRuntime = state.activeWorkspaceId ? this.workspaceViews.get(state.activeWorkspaceId) : undefined;
+      if (!this.boardOpen && activeRuntime) {
+        const index = activeRuntime.maximizedPane ?? (activeRuntime.panes.length === 1 ? 0 : null);
+        if (index !== null) focusedKey = `${activeRuntime.workspace.id}:${index}`;
+      }
     }
-    this.mission.render({
+    return {
       workspaces,
       activeWorkspaceId: state.activeWorkspaceId,
       boardOpen: this.boardOpen,
       focusedKey,
-    });
+    };
   }
 
   private openSettings(): void {
@@ -2457,6 +2652,7 @@ class HarnessApp {
     this.prefs = { ...next };
     savePreferences(this.prefs);
     applyPreferences(this.prefs);
+    this.waves.setMergeThresholdPercent(this.prefs.frequencyMergeThreshold);
     if (themeChanged) {
       this.boardOpen = true;
       this.syncUiTheme();
@@ -2483,6 +2679,7 @@ class HarnessApp {
   private syncZenUI(): void {
     this.zenBtn.classList.toggle("is-active", this.prefs.zenMode);
     this.zenBtn.setAttribute("aria-pressed", String(this.prefs.zenMode));
+    this.frequency.setZen(this.prefs.zenMode);
     requestAnimationFrame(() => {
       const active = this.activeWorkspace();
       if (!active) return;
@@ -2631,6 +2828,31 @@ class HarnessApp {
         group: "Actions",
         label: "Show Mission Control board",
         run: () => this.setBoardOpen(true),
+      });
+    }
+    if (this.isFrequency()) {
+      items.push({
+        id: "act:tune-next",
+        group: "Actions",
+        label: "Tune to the next station",
+        hint: "Frequency",
+        shortcut: "Ctrl+Shift+→",
+        run: () => this.tuneBy(1),
+      });
+      items.push({
+        id: "act:scan",
+        group: "Actions",
+        label: "Scan for a station that needs you",
+        hint: "Frequency",
+        shortcut: "Ctrl+Shift+S",
+        run: () => this.scanStations(),
+      });
+      items.push({
+        id: "act:tune-prev",
+        group: "Actions",
+        label: "Tune to the previous station",
+        shortcut: "Ctrl+Shift+←",
+        run: () => this.tuneBy(-1),
       });
     }
     for (const uiTheme of UI_THEMES) {

@@ -30,6 +30,7 @@ export const icons = {
   minimize: svg('<path d="M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7"/>'),
   palette: svg('<path d="M12 2a10 10 0 0 0 0 20 2.5 2.5 0 0 0 2.5-2.5c0-.66-.25-1.26-.67-1.7a1.5 1.5 0 0 1 1.1-2.5H17a5 5 0 0 0 5-5c0-4.6-4.48-8.3-10-8.3z"/><circle cx="7.5" cy="10.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/><circle cx="16.5" cy="11" r="1"/>'),
   search: svg('<circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/>'),
+  scan: svg('<circle cx="12" cy="12" r="8.5"/><path d="M12 12l5.2-5.2"/><path d="M12 7.2a4.8 4.8 0 0 1 4.8 4.8"/><circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none"/>'),
   zen: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>'),
   bolt: svg('<path d="M13 2L3 14h9l-1 8 10-12h-9z"/>'),
 };
