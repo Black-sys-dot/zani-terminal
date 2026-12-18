@@ -2,6 +2,8 @@ import { el } from "../dom";
 import { icons } from "../icons";
 import {
   DEFAULT_PREFS,
+  FREQUENCY_MERGE_THRESHOLD_MAX,
+  FREQUENCY_MERGE_THRESHOLD_MIN,
   THEME_FAMILIES,
   UI_THEMES,
   getThemeSpec,
@@ -31,6 +33,16 @@ function themePreview(id: UIThemeId): HTMLElement {
       el("div", { class: "uip-rail", children: [el("i"), el("i"), el("i")] }),
       el("div", { class: "uip-drawer", children: [el("b"), el("b"), el("b"), el("b")] }),
       grid,
+    );
+  } else if (id === "frequency") {
+    const dial = el("div", { class: "uip-fq-dial" });
+    for (const state of ["", "is-on", "", "is-hot", ""]) {
+      dial.append(el("i", { class: state }));
+    }
+    preview.append(
+      el("div", { class: "uip-fq-lcd", children: [el("b"), el("i")] }),
+      dial,
+      el("div", { class: "uip-fq-wire" }),
     );
   } else {
     const cards = el("div", { class: "uip-cards" });
@@ -89,6 +101,9 @@ export class SettingsDialog {
   private readonly zenBtn: HTMLButtonElement;
   private readonly cwdProjectBtn: HTMLButtonElement;
   private readonly cwdCustomBtn: HTMLButtonElement;
+  private readonly frequencySection: HTMLElement;
+  private readonly mergeSlider: HTMLInputElement;
+  private readonly mergeValue: HTMLElement;
   private opener: HTMLElement | null = null;
 
   constructor(initialPrefs: UIPreferences, handlers: SettingsHandlers) {
@@ -301,13 +316,44 @@ export class SettingsDialog {
           el("div", {
             class: "settings-section-head",
             children: [
-              el("span", { class: "settings-label", text: label }),
-              el("span", { class: "settings-hint", text: hint }),
+              el("span", { class: "settings-label", text: label, attrs: { id: label === "Wave splitting" ? "settings-fq-merge-label" : undefined } }),
+              el("span", {
+                class: "settings-hint",
+                text: hint,
+                attrs: { id: hint.startsWith("How readily extra waves") ? "settings-fq-merge-hint" : undefined },
+              }),
             ],
           }),
           content,
         ],
       });
+
+    this.mergeValue = el("span", { class: "settings-range-val", text: "78%" });
+    this.mergeSlider = el("input", {
+      class: "settings-range",
+      attrs: {
+        type: "range",
+        min: String(FREQUENCY_MERGE_THRESHOLD_MIN),
+        max: String(FREQUENCY_MERGE_THRESHOLD_MAX),
+        step: "1",
+        "aria-labelledby": "settings-fq-merge-label",
+        "aria-describedby": "settings-fq-merge-hint",
+      },
+    }) as HTMLInputElement;
+    this.mergeSlider.addEventListener("input", () => {
+      const value = Number(this.mergeSlider.value);
+      this.mergeValue.textContent = `${value}%`;
+      this.updatePrefs({ frequencyMergeThreshold: value });
+    });
+    this.frequencySection = section(
+      "Wave splitting",
+      "How readily extra waves split off the main wave as the song gets more intense, and rejoin it as it calms. It adapts to each song, so there is no need to retune per track. Lower splits sooner and more; 100% keeps a single wave.",
+      el("div", {
+        class: "settings-range-row",
+        children: [this.mergeSlider, this.mergeValue],
+      }),
+    );
+    this.frequencySection.hidden = true;
 
     const panel = (id: SettingsTab, children: HTMLElement[]) => {
       const node = el("div", {
@@ -321,6 +367,7 @@ export class SettingsDialog {
 
     const themesPanel = panel("themes", [
       section("Theme", "Changes the whole layout. Your terminals keep running.", uiThemeGrid),
+      this.frequencySection,
       el("p", {
         class: "settings-note",
         text: "Colour palette, dark/light, density and font size (in Appearance) apply to every theme.",
@@ -501,5 +548,11 @@ export class SettingsDialog {
 
     this.cwdProjectBtn.classList.toggle("is-selected", this.globalCwd);
     this.cwdCustomBtn.classList.toggle("is-selected", !this.globalCwd);
+
+    const fq = this.prefs.uiTheme === "frequency";
+    this.frequencySection.hidden = !fq;
+    const merge = this.prefs.frequencyMergeThreshold;
+    this.mergeSlider.value = String(merge);
+    this.mergeValue.textContent = `${merge}%`;
   }
 }
