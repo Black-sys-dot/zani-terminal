@@ -7,6 +7,8 @@ import os
 from core.platform.agents_store import get_agent, load_settings
 from core.platform.workspaces_store import get_workspace
 from core.web.pty_pool import PtyPool, PtySession
+from core.swarm.hub import get_hub
+from core.swarm.launch import kickoff_text, link_command
 
 
 def _require_dir(value: str) -> str:
@@ -39,6 +41,7 @@ def start_session(
     cwd: str | None,
     workspace_id: str | None = None,
     pane_index: int | None = None,
+    base_url: str = "",
 ) -> PtySession:
     agent = get_agent(project, agent_id)
     if agent is None:
@@ -68,11 +71,33 @@ def start_session(
     else:
         resolved = resolve_cwd(project, cwd)
 
-    return pool.start(
+    # A pane of a workspace with a live swarm joins it: MCP link, identity, briefing.
+    hub = get_hub()
+    run = hub.get_run(workspace_id) if workspace_id else None
+    member = run.by_pane(pane_index) if run is not None and pane_index is not None else None
+    suffix, linked, kind = "", False, ""
+    extra_env: dict[str, str] = {}
+    if run is not None and member is not None:
+        if base_url:
+            suffix, linked, kind = link_command(command, base_url, run, member)
+        extra_env = {
+            "ZANI_SWARM": "1",
+            "ZANI_SWARM_CALLSIGN": member.callsign,
+            "ZANI_SWARM_ROLE": member.role,
+        }
+        # Linked CLIs got the briefing as their initial prompt; others get it typed.
+        member.kickoff_text = "" if linked else kickoff_text(run, member, linked)
+
+    session = pool.start(
         agent_id=agent.id,
         agent_name=agent.name,
         command=command,
         cwd=resolved,
         workspace_id=workspace_id or "",
         pane_index=pane_index,
+        extra_env=extra_env or None,
+        command_suffix=suffix,
     )
+    if run is not None and member is not None:
+        hub.bind_session(run.workspace_id, member.pane_index, session.session_id, linked, kind)
+    return session
