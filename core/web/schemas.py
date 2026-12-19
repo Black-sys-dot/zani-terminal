@@ -92,6 +92,7 @@ class WorkspaceOut(BaseModel):
     cwd: str
     panes: list[str]
     pane_cwds: list[str]
+    pane_models: list[str] = []
     created_at: float
     icon: str = "▦"
     logo_path: str = ""
@@ -107,6 +108,7 @@ class WorkspaceOut(BaseModel):
             cwd=workspace.cwd,
             panes=[pane.agent_id for pane in workspace.panes],
             pane_cwds=[pane.cwd for pane in workspace.panes],
+            pane_models=[getattr(pane, "model", "") or "" for pane in workspace.panes],
             created_at=workspace.created_at,
             icon=getattr(workspace, "icon", "▦") or "▦",
             logo_path=getattr(workspace, "logo_path", "") or "",

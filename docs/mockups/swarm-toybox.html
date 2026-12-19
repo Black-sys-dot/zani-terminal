@@ -1,0 +1,1147 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swarm · Toybox preview</title>
+<style>
+  :root {
+    --paper: #f6f1e6;
+    --paper-2: #fffaf0;
+    --card: #ffffff;
+    --ink: #141210;
+    --ink-2: #4a453e;
+    --ink-3: #8a8378;
+    --line: 2.5px solid var(--ink);
+    --shadow: 4px 4px 0 var(--ink);
+    --shadow-sm: 2px 2px 0 var(--ink);
+    --tomato: #ff5a36;
+    --cobalt: #2f5bff;
+    --sun: #ffc928;
+    --mint: #2fd38f;
+    --pink: #ff74c4;
+    --lilac: #9a7bff;
+    --sky: #5ec8ff;
+    --sans: "Inter", "SF Pro Rounded", ui-rounded, system-ui, -apple-system, "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", "Fira Code", ui-monospace, Menlo, monospace;
+    --bounce: cubic-bezier(.34, 1.56, .64, 1);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background:
+      radial-gradient(circle at 1px 1px, rgba(20, 18, 16, .13) 1.2px, transparent 1.4px) 0 0 / 22px 22px,
+      var(--paper);
+    color: var(--ink);
+    font-family: var(--sans);
+    overflow: hidden;
+  }
+  button { font: inherit; color: inherit; }
+  svg { display: block; }
+
+  /* doodles floating in the margins */
+  .doodle { position: fixed; z-index: 0; pointer-events: none; opacity: .9; }
+  .doodle.d1 { left: 2.5%; top: 34%; width: 34px; animation: spin 14s linear infinite; }
+  .doodle.d2 { right: 2.2%; top: 22%; width: 40px; animation: float 5s ease-in-out infinite; }
+  .doodle.d3 { right: 3%; bottom: 18%; width: 30px; animation: spin 18s linear infinite reverse; }
+  .doodle.d4 { left: 3%; bottom: 14%; width: 44px; animation: float 6s ease-in-out infinite reverse; }
+  .live .doodle { opacity: .0; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes float { 50% { transform: translateY(-12px) rotate(8deg); } }
+
+  /* ---------- app bar */
+  .bar {
+    position: relative; z-index: 2; display: flex; align-items: center; gap: 14px;
+    height: 60px; padding: 0 16px 0 18px; border-bottom: var(--line); background: var(--card);
+  }
+  .brand {
+    display: flex; align-items: center; gap: 8px;
+    font-weight: 850; font-size: 17px; letter-spacing: -.03em;
+    padding: 5px 12px 5px 6px; border: var(--line); border-radius: 12px;
+    background: var(--sun); box-shadow: var(--shadow-sm); transform: rotate(-2deg);
+  }
+  .brand .mini { width: 24px; height: 24px; }
+  .tabs { display: flex; gap: 8px; flex: 1; min-width: 0; overflow: hidden; }
+  .tab { white-space: nowrap; flex: none; }
+  .tab {
+    display: inline-flex; align-items: center; gap: 8px;
+    height: 36px; padding: 0 14px 0 10px; border: 2px solid transparent; border-radius: 999px;
+    background: transparent; font-weight: 650; font-size: 13.5px; color: var(--ink-2); cursor: pointer;
+    transition: transform .2s var(--bounce);
+  }
+  .tab:hover { transform: translateY(-2px); color: var(--ink); }
+  .tab.on { border: var(--line); background: var(--card); color: var(--ink); box-shadow: var(--shadow-sm); }
+  .tab .swatch { width: 16px; height: 16px; border: 2px solid var(--ink); border-radius: 5px; background: var(--c); transform: rotate(-6deg); }
+  .tab .live-badge {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; border: 1.5px solid var(--ink); border-radius: 999px;
+    background: var(--mint); font-size: 10.5px; font-weight: 800; text-transform: uppercase; letter-spacing: .04em;
+  }
+  .tab .live-badge::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ink); animation: blinkdot 1s steps(1) infinite; }
+  @keyframes blinkdot { 50% { opacity: .2; } }
+  .iconbtn {
+    display: grid; place-items: center; width: 38px; height: 38px;
+    border: var(--line); border-radius: 11px; background: var(--card); box-shadow: var(--shadow-sm); cursor: pointer;
+    transition: transform .12s, box-shadow .12s;
+  }
+  .iconbtn:hover { transform: translate(-1px, -1px) rotate(-4deg); box-shadow: 3px 3px 0 var(--ink); }
+  .iconbtn:active { transform: translate(2px, 2px); box-shadow: none; }
+  .iconbtn svg { width: 18px; height: 18px; }
+
+  /* ---------- stage */
+  .stage { position: relative; z-index: 1; height: calc(100% - 60px); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+  .stage.idle { grid-template-rows: minmax(0, 1fr) auto; }
+
+  /* ---------- the master blob */
+  .top { display: flex; align-items: center; gap: 16px; width: min(1440px, calc(100% - 48px)); margin: 0 auto; padding: 16px 0 14px; }
+  .idle .top { flex-direction: column; justify-content: center; text-align: center; gap: 22px; padding: 0; }
+  .blob { position: relative; flex: none; width: 66px; height: 66px; }
+  .idle .blob { width: 210px; height: 210px; }
+  .blob-body {
+    position: absolute; inset: 0; background: var(--sun); border: 3px solid var(--ink);
+    box-shadow: 5px 5px 0 var(--ink);
+    border-radius: 58% 42% 52% 48% / 48% 56% 44% 52%;
+    animation: wobble 6s ease-in-out infinite;
+    transition: background .4s;
+  }
+  .blob.busy .blob-body { animation-duration: 2.2s; background: var(--tomato); }
+  .blob.happy .blob-body { background: var(--mint); }
+  .idle .blob-body { box-shadow: 10px 10px 0 var(--ink); border-width: 3.5px; }
+  @keyframes wobble {
+    0%, 100% { border-radius: 58% 42% 52% 48% / 48% 56% 44% 52%; transform: rotate(0) scale(1); }
+    33% { border-radius: 44% 56% 46% 54% / 58% 44% 56% 42%; transform: rotate(4deg) scale(1.03, .97); }
+    66% { border-radius: 52% 48% 60% 40% / 44% 52% 48% 56%; transform: rotate(-3deg) scale(.97, 1.03); }
+  }
+  .face { position: absolute; inset: 0; display: grid; place-items: center; }
+  .eyes { display: flex; gap: 20%; width: 56%; justify-content: center; margin-top: -10%; }
+  .eye { position: relative; width: 24%; aspect-ratio: 1; background: var(--card); border: 2px solid var(--ink); border-radius: 50%; animation: blink 5s infinite; }
+  .idle .eye { border-width: 3px; }
+  .eye i { position: absolute; width: 50%; height: 50%; left: 25%; top: 25%; background: var(--ink); border-radius: 50%; transition: transform .35s var(--bounce); }
+  .cheek { position: absolute; top: 56%; width: 13%; height: 7%; border-radius: 50%; background: rgba(255, 90, 54, .45); }
+  .cheek.l { left: 16%; } .cheek.r { right: 16%; }
+  .blob.busy .cheek { background: rgba(255, 201, 40, .55); }
+  .mouth { position: absolute; top: 60%; width: 20%; height: 10%; border: 2px solid var(--ink); border-top: 0; border-radius: 0 0 40px 40px; background: var(--card); transition: all .3s var(--bounce); }
+  .idle .mouth { border-width: 3px; border-top: 0; }
+  .blob.busy .mouth { height: 6%; width: 12%; border-radius: 40px; border-top: 2px solid var(--ink); }
+  .blob.happy .mouth { height: 15%; width: 30%; background: var(--tomato); }
+  @keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+  .blob.pop { animation: pop .5s var(--bounce); }
+  @keyframes pop { 40% { transform: scale(1.2) rotate(-6deg); } }
+  .thinking { position: absolute; right: -8px; top: -6px; display: none; gap: 3px; padding: 3px 6px; border: 2px solid var(--ink); border-radius: 999px; background: var(--card); }
+  .blob.busy .thinking { display: flex; }
+  .thinking i { width: 5px; height: 5px; border-radius: 50%; background: var(--ink); animation: dots 1s infinite; }
+  .thinking i:nth-child(2) { animation-delay: .15s; } .thinking i:nth-child(3) { animation-delay: .3s; }
+  @keyframes dots { 30% { transform: translateY(-4px); } }
+
+  .words { min-width: 0; display: flex; flex-direction: column; gap: 7px; }
+  .idle .words { align-items: center; }
+  .eyebrow { display: flex; gap: 8px; align-items: center; font-size: 12px; font-weight: 750; color: var(--ink-2); }
+  .idle .eyebrow { display: none; }
+  .pill-mini { padding: 2px 8px; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--card); }
+  .title { font-weight: 850; font-size: 19px; letter-spacing: -.025em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .idle .title { font-size: 38px; letter-spacing: -.04em; }
+  .idle .title em { font-style: normal; background: linear-gradient(transparent 60%, var(--sun) 60%, var(--sun) 92%, transparent 92%); padding: 0 4px; }
+  .bubble {
+    position: relative; align-self: flex-start; max-width: 720px;
+    padding: 7px 12px; border: 2px solid var(--ink); border-radius: 12px; background: var(--card);
+    font-size: 13.5px; font-weight: 550; box-shadow: var(--shadow-sm);
+  }
+  .bubble.say { animation: bubble .5s var(--bounce); }
+  .bubble::before { content: ""; position: absolute; left: -8px; top: 9px; width: 12px; height: 12px; background: var(--card); border-left: 2px solid var(--ink); border-bottom: 2px solid var(--ink); transform: rotate(45deg); }
+  .bubble b { margin-right: 4px; padding: 1px 6px; border: 1.5px solid var(--ink); border-radius: 5px; background: var(--sun); font: 800 11px/1.2 var(--mono); }
+  @keyframes bubble { from { transform: scale(.6) translateY(6px); opacity: 0; } }
+  .idle .bubble { display: none; }
+  .sub { font-size: 14.5px; color: var(--ink-2); font-weight: 600; }
+  .live .sub { display: none; }
+  .roster { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; margin-top: 8px; }
+  .live .roster { display: none; }
+  .agent {
+    display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 14px 0 6px;
+    border: 2.5px solid var(--ink); border-radius: 999px; background: var(--card);
+    font-weight: 750; font-size: 13.5px; cursor: pointer; transition: transform .25s var(--bounce), box-shadow .2s;
+    animation: drop .6s var(--bounce) both; animation-delay: calc(var(--i) * 70ms);
+  }
+  @keyframes drop { from { transform: translateY(-24px) rotate(-8deg); opacity: 0; } }
+  .agent:hover { transform: translateY(-4px) rotate(-3deg); box-shadow: var(--shadow-sm); }
+  .agent.master { background: var(--sun); box-shadow: var(--shadow-sm); }
+  .agent small { padding: 2px 6px; border: 1.5px solid var(--ink); border-radius: 5px; background: var(--card); font-size: 10px; font-weight: 850; text-transform: uppercase; letter-spacing: .05em; }
+
+  /* agent avatar: a tiny face in the agent's colour */
+  .ava { position: relative; flex: none; width: 24px; height: 24px; border: 2px solid var(--ink); border-radius: 50% 50% 46% 54% / 54% 50% 50% 46%; background: var(--c); }
+  .ava::before, .ava::after { content: ""; position: absolute; top: 34%; width: 4px; height: 4px; border-radius: 50%; background: var(--ink); }
+  .ava::before { left: 28%; } .ava::after { right: 28%; }
+  .ava.s { width: 18px; height: 18px; border-width: 1.5px; }
+  .ava.s::before, .ava.s::after { width: 3px; height: 3px; }
+  .ava.xs { width: 15px; height: 15px; border-width: 1.5px; margin-left: -5px; }
+  .ava.xs:first-child { margin-left: 0; }
+  .ava.xs::before, .ava.xs::after { width: 2.5px; height: 2.5px; top: 32%; }
+
+  /* ---------- the window */
+  .win {
+    position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto;
+    width: min(1440px, calc(100% - 48px)); min-height: 0; margin: 0 auto;
+    border: 3px solid var(--ink); border-radius: 20px; background: var(--card);
+    box-shadow: 8px 8px 0 var(--ink); overflow: hidden;
+    animation: arrive .7s var(--bounce) both;
+  }
+  .idle .win { display: none; }
+  @keyframes arrive { from { transform: translateY(40px) scale(.96); opacity: 0; } }
+  .win-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    height: 54px; padding: 0 12px 0 14px; border-bottom: var(--line);
+    background: repeating-linear-gradient(-45deg, var(--sun) 0 14px, #ffd34d 14px 28px);
+  }
+  .project { display: flex; gap: 9px; align-items: center; padding: 5px 12px 5px 7px; border: 2px solid var(--ink); border-radius: 10px; background: var(--card); box-shadow: var(--shadow-sm); font-weight: 800; font-size: 14px; }
+  .project small { font-weight: 600; color: var(--ink-3); font-size: 12px; }
+  .chips { display: flex; gap: 6px; min-width: 0; }
+  @media (max-width: 1280px) { .project small { display: none; } .chip .st { display: none; } .chip { height: 34px; } }
+  .chip {
+    position: relative; display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 9px 0 5px;
+    border: 2px solid var(--ink); border-radius: 11px; background: var(--card);
+    cursor: pointer; transition: transform .25s var(--bounce), box-shadow .2s;
+  }
+  .chip:hover { transform: translateY(-3px); box-shadow: var(--shadow-sm); }
+  .chip .who { display: flex; flex-direction: column; gap: 2px; text-align: left; }
+  .chip .cs { font: 800 11.5px/1 var(--mono); }
+  .chip .st { font-size: 10.5px; font-weight: 650; color: var(--ink-3); line-height: 1; }
+  .chip.working { background: color-mix(in srgb, var(--c) 22%, white); }
+  .chip.working .ava { animation: bob .6s ease-in-out infinite; }
+  .chip.working .st { color: var(--ink); }
+  @keyframes bob { 50% { transform: translateY(-3px) rotate(-6deg); } }
+  .chip.master { background: var(--sun); }
+  .chip .crown { position: absolute; left: 6px; top: -11px; width: 18px; }
+
+  .body { display: grid; grid-template-columns: 262px minmax(0, 1fr); min-height: 0; }
+
+  /* files */
+  .files { position: relative; border-right: var(--line); background: var(--paper-2); padding: 10px 10px 16px; overflow: auto; }
+  .files-head { display: flex; align-items: center; justify-content: space-between; margin: 2px 4px 10px; }
+  .files-head h4 { margin: 0; font-size: 11px; font-weight: 850; letter-spacing: .1em; text-transform: uppercase; color: var(--ink-2); }
+  .files-head span { font: 700 11px/1 var(--mono); padding: 2px 7px; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--card); }
+  .node {
+    position: relative; display: flex; align-items: center; gap: 8px; width: 100%;
+    height: 32px; margin-bottom: 2px; padding: 0 8px 0 calc(6px + var(--d, 0) * 18px);
+    border: 2px solid transparent; border-radius: 10px; background: transparent;
+    font-size: 13.5px; font-weight: 600; text-align: left; cursor: pointer;
+    transition: transform .25s var(--bounce), background .2s, border-color .2s;
+  }
+  .node::before { /* indent guide */
+    content: ""; position: absolute; left: calc(14px + (var(--d, 0) - 1) * 18px); top: -2px; bottom: -2px;
+    border-left: 2px dotted rgba(20, 18, 16, .22); display: var(--guide, none);
+  }
+  .node:hover { background: rgba(20, 18, 16, .05); transform: translateX(2px); }
+  .node.dir { font-weight: 750; }
+  .node.on { border-color: var(--ink); background: var(--card); box-shadow: var(--shadow-sm); }
+  .fi { flex: none; width: 20px; height: 20px; }
+  .node .who { display: flex; margin-left: auto; }
+  .node .m { margin-left: 6px; font: 850 10.5px/1 var(--mono); padding: 3px 5px; border: 1.5px solid var(--ink); border-radius: 5px; background: var(--c); }
+  .node .who + .m { margin-left: 6px; }
+  .node .who:empty + .m { margin-left: auto; }
+  .node.hit { animation: hit .5s var(--bounce); }
+  @keyframes hit { 40% { transform: scale(1.06) rotate(-1.5deg); background: color-mix(in srgb, var(--c) 40%, white); } }
+  .stamp {
+    position: absolute; right: 34px; top: -7px; padding: 2px 7px;
+    border: 2.5px solid #0d8a57; color: #0d8a57; border-radius: 6px; background: rgba(255,255,255,.92);
+    font: 900 11px/1.2 var(--sans); letter-spacing: .1em;
+    transform: rotate(-12deg); animation: stamp .55s var(--bounce) both; pointer-events: none;
+  }
+  @keyframes stamp { from { transform: rotate(-30deg) scale(2.6); opacity: 0; } }
+
+  /* editor */
+  .editor { display: grid; grid-template-rows: auto auto minmax(0, 1fr); min-width: 0; min-height: 0; }
+  .etabs { display: flex; align-items: flex-end; gap: 6px; height: 50px; padding: 0 12px; border-bottom: var(--line); background: #f3efe6; overflow: hidden; }
+  .etab {
+    position: relative; top: 2.5px; display: inline-flex; align-items: center; gap: 7px;
+    height: 38px; padding: 0 10px 0 11px; border: var(--line); border-bottom: 0; border-radius: 12px 12px 0 0;
+    background: #e9e3d6; font-weight: 700; font-size: 13px; color: var(--ink-2); cursor: pointer;
+    transition: transform .25s var(--bounce);
+  }
+  .etab:hover { transform: translateY(-3px); }
+  .etab.on { background: var(--card); color: var(--ink); height: 43px; }
+  .etab.on::before { content: ""; position: absolute; left: 10px; right: 10px; top: 5px; height: 4px; border-radius: 4px; background: var(--c); border: 1.5px solid var(--ink); }
+  .etab.on { padding-top: 6px; }
+  .etab.new { animation: tabin .5s var(--bounce); }
+  @keyframes tabin { from { transform: translateY(34px); } }
+  .etab .fi { width: 17px; height: 17px; }
+  .etab .x { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 5px; font-size: 13px; color: var(--ink-3); }
+  .etab .x:hover { background: rgba(20,18,16,.08); color: var(--ink); }
+  .crumbs { display: flex; align-items: center; gap: 8px; height: 38px; padding: 0 16px; border-bottom: 2px dashed rgba(20, 18, 16, .18); font-size: 12.5px; font-weight: 650; color: var(--ink-3); }
+  .crumbs b { color: var(--ink); }
+  .crumbs .sep { opacity: .5; }
+  .crumbs .doing { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px 3px 4px; border: 1.5px solid var(--ink); border-radius: 999px; background: color-mix(in srgb, var(--c) 30%, white); color: var(--ink); font-size: 11.5px; font-weight: 750; }
+  .crumbs .doing .dots { display: inline-flex; gap: 2px; }
+  .crumbs .doing .dots i { width: 3.5px; height: 3.5px; border-radius: 50%; background: var(--ink); animation: dots 1s infinite; }
+  .crumbs .doing .dots i:nth-child(2) { animation-delay: .15s; } .crumbs .doing .dots i:nth-child(3) { animation-delay: .3s; }
+
+  .code-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 64px; min-height: 0; }
+  .code { position: relative; overflow: hidden; padding: 14px 0; font: 500 13.5px/25px var(--mono); }
+  .ln { position: relative; display: flex; height: 25px; white-space: pre; }
+  .ln .no { width: 58px; padding-right: 20px; text-align: right; color: #b7ae9f; font-weight: 500; flex: none; }
+  .ln .blame { position: absolute; left: 48px; top: 4px; bottom: 4px; width: 4px; border-radius: 3px; background: var(--c); border: 1px solid var(--ink); opacity: 0; }
+  .ln.edited .blame { opacity: 1; }
+  .ln.typing .src { clip-path: inset(0 100% 0 0); animation: type var(--dur) steps(var(--n)) forwards; }
+  @keyframes type { to { clip-path: inset(0 0 0 0); } }
+  .ln.edited .src { background: linear-gradient(transparent 58%, var(--hl) 58%, var(--hl) 90%, transparent 90%) no-repeat; background-size: 0% 100%; animation: swipe .6s ease-out forwards; }
+  .ln.typing.edited .src { animation: type var(--dur) steps(var(--n)) forwards, swipe .6s ease-out var(--dur) forwards; }
+  @keyframes swipe { to { background-size: 100% 100%; } }
+  .ln.typed .src { animation: none; clip-path: none; background: linear-gradient(transparent 58%, var(--hl) 58%, var(--hl) 90%, transparent 90%) no-repeat 0 0 / 100% 100%; }
+  .k { color: var(--cobalt); font-weight: 700; }
+  .s { color: #d8411f; }
+  .c { color: #a69d8f; font-style: italic; }
+  .t { color: #8a4dff; font-weight: 700; }
+  .p { color: #0d8a57; }
+  .minimap { border-left: 2px dashed rgba(20, 18, 16, .18); padding: 14px 10px; display: flex; flex-direction: column; gap: 3px; background: var(--paper-2); }
+  .minimap i { display: block; height: 4px; border-radius: 2px; background: rgba(20, 18, 16, .16); width: var(--w); transition: background .3s; }
+  .minimap i.hot { background: var(--c); outline: 1px solid var(--ink); }
+
+  .foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    height: 48px; padding: 0 12px 0 14px; border-top: var(--line); background: var(--card); font-size: 13px; font-weight: 600;
+  }
+  .ticker { display: flex; align-items: center; gap: 8px; min-width: 0; white-space: nowrap; overflow: hidden; }
+  .ticker .tag { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 3px; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--c); font: 800 11.5px/1.3 var(--mono); }
+  .ticker.new { animation: tick .45s var(--bounce); }
+  @keyframes tick { from { transform: translateY(12px); opacity: 0; } }
+  .stats { display: flex; gap: 8px; align-items: center; }
+  .stat { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px 0 8px; border: 2px solid var(--ink); border-radius: 999px; font-size: 12.5px; font-weight: 750; background: var(--card); }
+  .stat svg { width: 15px; height: 15px; }
+  .stat.state { background: var(--mint); box-shadow: var(--shadow-sm); }
+  .stat.state svg { animation: hammer .6s ease-in-out infinite; transform-origin: 30% 80%; }
+  @keyframes hammer { 50% { transform: rotate(-28deg); } }
+  .stat .bump { display: inline-block; }
+  .stat .bump.go { animation: bumpnum .45s var(--bounce); }
+  @keyframes bumpnum { 40% { transform: scale(1.5); color: var(--tomato); } }
+  .progress { width: 130px; height: 16px; border: 2px solid var(--ink); border-radius: 999px; overflow: hidden; background: var(--card); }
+  .progress i { display: block; height: 100%; width: 0%; background: repeating-linear-gradient(-45deg, var(--tomato) 0 8px, #ff8a6b 8px 16px); background-size: 22.6px 22.6px; border-right: 2px solid var(--ink); transition: width .6s var(--bounce); animation: stripes 1s linear infinite; }
+  @keyframes stripes { to { background-position: 22.6px 0; } }
+
+  /* cursors */
+  .cursors { position: absolute; inset: 0; pointer-events: none; z-index: 5; }
+  .cur { position: absolute; left: 0; top: 0; transition: transform .85s cubic-bezier(.5, 0, .2, 1.25); }
+  .cur-in { display: flex; align-items: flex-start; transform-origin: 0 0; }
+  .cur.moving .cur-in { animation: squash .85s ease-in-out; }
+  .cur.parked { opacity: 0; transition: transform .6s cubic-bezier(.5, 0, .2, 1.25), opacity .25s .35s; }
+  .cur.parked .cur-in { transform: scale(.4); transition: transform .4s; }
+  @keyframes squash { 20% { transform: scale(1.15, .85) rotate(-8deg); } 60% { transform: scale(.9, 1.12) rotate(6deg); } }
+  .cur svg { width: 22px; height: 26px; fill: var(--c); stroke: var(--ink); stroke-width: 1.8; stroke-linejoin: round; filter: drop-shadow(2px 2px 0 var(--ink)); }
+  .cur .tagc {
+    display: inline-flex; align-items: center; gap: 5px; margin: 18px 0 0 -4px; padding: 3px 8px 3px 3px; border: 2px solid var(--ink); border-radius: 8px;
+    background: var(--c); font: 800 11.5px/1.15 var(--mono); white-space: nowrap; box-shadow: var(--shadow-sm);
+  }
+  .cur .tagc .act { font: 650 10.5px/1 var(--sans); opacity: .8; }
+  .ring { position: absolute; width: 36px; height: 36px; margin: -18px 0 0 -18px; border: 3px solid var(--ink); border-radius: 50%; background: var(--c); animation: ring .55s ease-out forwards; }
+  @keyframes ring { from { transform: scale(.2); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
+  .confetti { position: absolute; width: 9px; height: 13px; border: 1.5px solid var(--ink); border-radius: 2px; animation: fall 1.1s cubic-bezier(.2,.6,.4,1) forwards; }
+  .confetti.round { width: 10px; height: 10px; border-radius: 50%; }
+  @keyframes fall { to { transform: translate(var(--dx), var(--dy)) rotate(var(--r)); opacity: 0; } }
+
+  /* composer */
+  .composer { width: min(820px, calc(100% - 48px)); margin: 0 auto; padding: 18px 0 22px; }
+  .idle .composer { padding-bottom: 9vh; }
+  .box {
+    display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 10px;
+    border: 3px solid var(--ink); border-radius: 20px; background: var(--card); box-shadow: 6px 6px 0 var(--ink);
+    transition: transform .15s, box-shadow .15s;
+  }
+  .box:focus-within { transform: translate(-2px, -2px); box-shadow: 8px 8px 0 var(--ink); }
+  .to { display: inline-flex; align-items: center; gap: 6px; height: 38px; padding: 0 10px 0 5px; border: 2px solid var(--ink); border-radius: 12px; background: var(--sun); font: 800 12px/1 var(--mono); flex: none; }
+  .idle .to { display: none; }
+  .box input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: 600 16px/1.4 var(--sans); padding: 9px 4px; }
+  .idle .box input { padding-left: 10px; }
+  .box input::placeholder { color: var(--ink-3); }
+  .stop { display: inline-flex; align-items: center; gap: 6px; height: 42px; padding: 0 14px 0 11px; border: 2px solid var(--ink); border-radius: 12px; background: var(--card); font-weight: 750; font-size: 13px; cursor: pointer; transition: transform .2s var(--bounce); }
+  .stop:hover { transform: rotate(-3deg); background: #ffe1d9; }
+  .stop.armed { background: var(--tomato); color: var(--card); animation: shake .35s; }
+  .stop.armed i { background: var(--card); }
+  @keyframes shake { 25% { transform: rotate(-4deg); } 75% { transform: rotate(4deg); } }
+  .stage.ending .fcard, .stage.ending .ln { transition: opacity .4s; opacity: .35; }
+  .stop i { width: 11px; height: 11px; border-radius: 3px; background: var(--tomato); border: 1.5px solid var(--ink); }
+  .idle .stop { display: none; }
+  .send {
+    display: grid; place-items: center; width: 48px; height: 48px; border: 2.5px solid var(--ink); border-radius: 14px;
+    background: var(--tomato); color: var(--card); box-shadow: 3px 3px 0 var(--ink); cursor: pointer; transition: transform .1s, box-shadow .1s;
+  }
+  .send:hover { transform: translate(-1px, -1px) rotate(-6deg); box-shadow: 4px 4px 0 var(--ink); }
+  .send:active { transform: translate(3px, 3px); box-shadow: none; }
+  .send svg { width: 22px; height: 22px; }
+  .hints { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+  .live .hints { display: none; }
+  .hint { padding: 6px 12px; border: 2px dashed rgba(20,18,16,.35); border-radius: 999px; background: transparent; font-size: 12.5px; font-weight: 650; color: var(--ink-2); cursor: pointer; transition: all .2s var(--bounce); }
+  .hint:hover { border-style: solid; border-color: var(--ink); background: var(--card); color: var(--ink); transform: translateY(-2px) rotate(-1deg); }
+
+  .preview-switch {
+    display: flex; gap: 4px; padding: 3px; margin-right: 6px;
+    border: 2px dashed var(--ink-3); border-radius: 12px; background: rgba(255,255,255,.88); font-size: 12px; font-weight: 700;
+  }
+  .preview-switch span { padding: 6px; color: var(--ink-3); }
+  .preview-switch button { padding: 6px 10px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; }
+  .preview-switch button.on { background: var(--ink); color: var(--card); }
+
+
+  /* ---------- mode: vertical (one at a time) / horizontal (all at once) */
+  .mode { display: inline-flex; flex: none; gap: 3px; padding: 3px; border: 2px solid var(--ink); border-radius: 13px; background: var(--paper); }
+  .mode button { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 11px 0 8px; border: 0; border-radius: 9px; background: transparent; font-weight: 750; font-size: 12.5px; color: var(--ink-2); cursor: pointer; transition: transform .2s var(--bounce); }
+  .mode button:hover { transform: translateY(-1px); color: var(--ink); }
+  .mode button.on { background: var(--ink); color: var(--card); }
+  .mode svg { width: 16px; height: 16px; }
+  .mode-note { margin-top: 10px; text-align: center; font-size: 12.5px; font-weight: 600; color: var(--ink-3); }
+  .live .mode-note { display: none; }
+
+  /* ---------- horizontal: the desk, a self-arranging grid of file cards */
+  .desk { display: none; }
+  .horizontal .etabs, .horizontal .crumbs, .horizontal .code-wrap { display: none; }
+  .horizontal .editor { grid-template-rows: minmax(0, 1fr); }
+  .horizontal .desk {
+    position: relative; display: grid; gap: 14px; padding: 14px; min-height: 0; min-width: 0;
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr);
+    background: radial-gradient(circle at 1px 1px, rgba(20, 18, 16, .12) 1.1px, transparent 1.3px) 0 0 / 18px 18px, #f3efe6;
+  }
+  .desk-empty { position: absolute; inset: 14px; display: none; place-items: center; border: 2.5px dashed rgba(20,18,16,.25); border-radius: 16px; color: var(--ink-3); font-weight: 700; font-size: 14px; }
+  .desk:not(:has(.fcard, .slot)) .desk-empty { display: grid; }
+  .fcard {
+    position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; min-height: 0;
+    border: var(--line); border-radius: 15px; background: var(--card); box-shadow: 4px 4px 0 var(--ink); overflow: hidden;
+  }
+  .fcard.in { animation: cardin .6s var(--bounce); }
+  @keyframes cardin { 0% { transform: scale(.55) rotate(-5deg); opacity: 0; } 60% { opacity: 1; } }
+  .fcard.out { animation: cardout .42s cubic-bezier(.5, 0, .75, 0) forwards; }
+  @keyframes cardout { to { transform: scale(.4) rotate(8deg) translateY(40px); opacity: 0; } }
+  .fcard.done { box-shadow: 4px 4px 0 #0d8a57; border-color: #0d8a57; }
+  .fcard-head {
+    display: flex; align-items: center; gap: 8px; min-width: 0; height: 40px; padding: 0 10px 0 9px;
+    border-bottom: 2px solid var(--ink); background: color-mix(in srgb, var(--c) 30%, white); font-weight: 780; font-size: 13px;
+  }
+  .fcard-head .fi { width: 18px; height: 18px; }
+  .fcard-head .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fcard-head .dir { color: rgba(20,18,16,.5); font-weight: 600; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .fcard-head .by { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px 2px 3px; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--card); font: 800 11px/1.3 var(--mono); }
+  .fcard-head .by .dots { display: inline-flex; gap: 2px; margin-left: 2px; }
+  .fcard-head .by .dots i { width: 3px; height: 3px; border-radius: 50%; background: var(--ink); animation: dots 1s infinite; }
+  .fcard-head .by .dots i:nth-child(2) { animation-delay: .15s; } .fcard-head .by .dots i:nth-child(3) { animation-delay: .3s; }
+  .fcard.done .by .dots { display: none; }
+  .fcard .code { overflow: hidden; padding: 8px 0 14px; font-size: var(--fs, 13px); line-height: var(--lh, 23px); }
+  .fcard .ln { height: var(--lh, 23px); }
+  .fcard .ln .no { width: 44px; padding-right: 14px; }
+  .fcard .ln .blame { left: 36px; }
+  .desk[data-n="5"], .desk[data-n="6"], .desk[data-n="7"], .desk[data-n="8"] { --fs: 11.5px; --lh: 19px; }
+  .desk[data-n="3"], .desk[data-n="4"] { --fs: 12.5px; --lh: 21px; }
+  .desk:is([data-n="3"], [data-n="4"], [data-n="5"], [data-n="6"], [data-n="7"], [data-n="8"]) .fcard-head .dir { display: none; }
+  .desk:is([data-n="5"], [data-n="6"], [data-n="7"], [data-n="8"]) .fcard-head .by .dots { display: none; }
+  .fcard .code > .cur { z-index: 3; }
+  .desk:is([data-n="3"], [data-n="4"], [data-n="5"], [data-n="6"], [data-n="7"], [data-n="8"]) .fcard .ln { height: auto; min-height: var(--lh); }
+  .desk:is([data-n="3"], [data-n="4"], [data-n="5"], [data-n="6"], [data-n="7"], [data-n="8"]) .fcard .ln .src { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; padding-right: 10px; }
+  .fcard .stamp { right: 12px; top: 48px; font-size: 13px; }
+  .slot {
+    display: grid; place-items: center; min-height: 0; border: 3px dashed var(--c); border-radius: 15px;
+    background: color-mix(in srgb, var(--c) 12%, transparent); color: var(--ink-2); font-weight: 750; font-size: 13px;
+    animation: slot 1s ease-in-out infinite;
+  }
+  @keyframes slot { 50% { background: color-mix(in srgb, var(--c) 24%, transparent); } }
+  .ghost {
+    position: absolute; left: 0; top: 0; z-index: 6; display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 11px 6px 7px; border: 2px solid var(--ink); border-radius: 10px; background: var(--card);
+    box-shadow: 4px 4px 0 var(--ink); font-weight: 750; font-size: 13px; white-space: nowrap; pointer-events: none;
+    transition: transform .9s cubic-bezier(.5, 0, .2, 1.2);
+  }
+  .ghost .fi { width: 18px; height: 18px; }
+  .ghost::after { content: ""; position: absolute; inset: -2px; border-radius: 10px; border: 2px solid var(--c); opacity: .0; }
+  .eyebrow .modepill { padding: 2px 8px; border: 1.5px solid var(--ink); border-radius: 999px; background: var(--sky); color: var(--ink); }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } }
+</style>
+</head>
+<body>
+  <!-- doodles (only on the start screen) -->
+  <svg class="doodle d1" viewBox="0 0 40 40"><path d="M20 3 24 15 37 16 27 24 30 37 20 30 10 37 13 24 3 16 16 15Z" fill="#ffc928" stroke="#141210" stroke-width="2.5" stroke-linejoin="round"/></svg>
+  <svg class="doodle d2" viewBox="0 0 44 44"><circle cx="22" cy="22" r="17" fill="#5ec8ff" stroke="#141210" stroke-width="2.5"/><circle cx="16" cy="18" r="3" fill="#141210"/><circle cx="28" cy="18" r="3" fill="#141210"/><path d="M15 27q7 6 14 0" fill="none" stroke="#141210" stroke-width="2.5" stroke-linecap="round"/></svg>
+  <svg class="doodle d3" viewBox="0 0 40 40"><path d="M6 20h28M20 6v28" stroke="#ff5a36" stroke-width="7" stroke-linecap="round"/><path d="M6 20h28M20 6v28" stroke="#141210" stroke-width="2" stroke-linecap="round" opacity=".0"/></svg>
+  <svg class="doodle d4" viewBox="0 0 50 30"><path d="M3 20c6-14 11-14 15 0s9 14 15 0 9-14 14 0" fill="none" stroke="#9a7bff" stroke-width="5" stroke-linecap="round"/></svg>
+
+  <header class="bar">
+    <div class="brand"><svg class="mini" viewBox="0 0 24 24"><path d="M4 12c0-5 3.5-8 8-8s8 3.5 8 8-3 8-8 8-8-3-8-8z" fill="#ff5a36" stroke="#141210" stroke-width="2"/><circle cx="9.5" cy="11" r="1.6" fill="#141210"/><circle cx="14.5" cy="11" r="1.6" fill="#141210"/></svg>Swarm</div>
+    <nav class="tabs">
+      <button class="tab" style="--c:var(--sky)"><span class="swatch"></span>cloud computer</button>
+      <button class="tab" style="--c:var(--pink)"><span class="swatch"></span>Story Packs</button>
+      <button class="tab on" style="--c:var(--sun)"><span class="swatch"></span>swarm testing<span class="live-badge">live</span></button>
+      <button class="tab" style="--c:var(--lilac)"><span class="swatch"></span>github issues</button>
+    </nav>
+    <div class="preview-switch"><span>Preview</span><button id="toIdle">Before run</button><button id="toLive" class="on">Live run</button></div>
+    <button class="iconbtn" title="New workspace"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg></button>
+    <button class="iconbtn" title="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M21.2 12h-2.6M5.4 12H2.8M18.5 5.5l-1.8 1.8M7.3 16.7l-1.8 1.8M18.5 18.5l-1.8-1.8M7.3 7.3 5.5 5.5"/></svg></button>
+  </header>
+
+  <main class="stage live" id="stage">
+    <section class="top">
+      <div class="blob" id="blob">
+        <div class="blob-body"></div>
+        <div class="face"><div class="eyes"><div class="eye"><i></i></div><div class="eye"><i></i></div></div><span class="cheek l"></span><span class="cheek r"></span><div class="mouth"></div></div>
+        <div class="thinking"><i></i><i></i><i></i></div>
+      </div>
+      <div class="words">
+        <div class="eyebrow"><span class="pill-mini">LEAD · master</span><span class="modepill" id="modePill"></span><span>Mission</span></div>
+        <div class="title" id="title"></div>
+        <div class="sub">6 agents ready · ~/Projects/vision-site</div>
+        <div class="bubble say" id="bubble"><b>LEAD</b>Split it into 5 tasks. CLD-1 takes the hero, CDX-1 the cards.</div>
+        <div class="roster" id="roster"></div>
+      </div>
+    </section>
+
+    <section class="win" id="win">
+      <header class="win-head">
+        <div class="project"><svg class="fi" viewBox="0 0 20 20"><path d="M2 5.5c0-1 .8-1.8 1.8-1.8h4l1.8 2h6.6c1 0 1.8.8 1.8 1.8v7.7c0 1-.8 1.8-1.8 1.8H3.8c-1 0-1.8-.8-1.8-1.8z" fill="#ffc928" stroke="#141210" stroke-width="1.8" stroke-linejoin="round"/></svg>vision-site <small>~/Projects/vision-site</small></div>
+        <div class="chips" id="chips"></div>
+      </header>
+      <div class="body">
+        <aside class="files" id="files"><div class="files-head"><h4>Files</h4><span>11</span></div></aside>
+        <div class="editor">
+          <div class="etabs" id="etabs"></div>
+          <div class="crumbs" id="crumbs"></div>
+          <div class="code-wrap"><div class="code" id="code"></div><div class="minimap" id="minimap"></div></div>
+          <div class="desk" id="desk"><div class="desk-empty">Agents drop the files they work on here</div></div>
+        </div>
+      </div>
+      <footer class="foot">
+        <div class="ticker" id="ticker"></div>
+        <div class="stats">
+          <span class="stat"><svg viewBox="0 0 20 20" fill="none" stroke="#141210" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 17V3l9 3.5L5 10"/></svg>Round 1</span>
+          <span class="progress"><i id="prog"></i></span>
+          <span class="stat"><svg viewBox="0 0 20 20" fill="none" stroke="#141210" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="14" height="14" rx="3"/><path d="m6.5 10 2.4 2.4 4.6-4.8"/></svg><span class="bump" id="tasks">0</span>&nbsp;of 5 tasks</span>
+          <span class="stat"><svg viewBox="0 0 20 20" fill="none" stroke="#141210" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.5 4.5 15.5 7.5 7 16H4v-3z"/></svg><span class="bump" id="edits">0</span>&nbsp;edits</span>
+          <span class="stat state"><svg viewBox="0 0 20 20" fill="none" stroke="#141210" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3.5h5v4h-5zM13.5 7.5V17"/></svg>Building</span>
+        </div>
+      </footer>
+      <div class="cursors" id="cursors"></div>
+    </section>
+
+    <form class="composer" onsubmit="event.preventDefault()">
+      <div class="box">
+        <div class="mode" id="mode">
+          <button type="button" data-mode="v" title="One agent at a time: each picks up where the last one stopped"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="2.5" width="12" height="4" rx="1.5"/><rect x="4" y="8" width="12" height="4" rx="1.5"/><rect x="4" y="13.5" width="12" height="4" rx="1.5"/></svg>Vertical</button>
+          <button type="button" data-mode="h" title="Every agent at once, each in its own file"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="2.5" y="4" width="4" height="12" rx="1.5"/><rect x="8" y="4" width="4" height="12" rx="1.5"/><rect x="13.5" y="4" width="4" height="12" rx="1.5"/></svg>Horizontal</button>
+        </div>
+        <span class="to"><span class="ava s" style="--c:var(--sun)"></span>LEAD</span>
+        <input id="input" placeholder="Tell LEAD anything, it passes it on…" autocomplete="off">
+        <button class="stop" type="button"><i></i><span>End run</span></button>
+        <button class="send" type="submit" aria-label="Send"><svg viewBox="0 0 20 20"><path d="M10 15.5V4.5M10 4.5 5 9.5M10 4.5l5 5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+      <div class="mode-note" id="modeNote"></div>
+      <div class="hints"><button class="hint" type="button">Build a landing page</button><button class="hint" type="button">Fix the failing tests</button><button class="hint" type="button">Add dark mode</button></div>
+    </form>
+  </main>
+
+
+<script>
+const MISSION = "Build the Vision Pictures landing page: hero, product cards, newsletter, footer";
+const AGENTS = [
+  { cs: "LEAD", name: "Claude", c: "var(--sun)", master: true },
+  { cs: "CLD-1", name: "Claude", c: "var(--tomato)" },
+  { cs: "CDX-1", name: "codex", c: "var(--sky)" },
+  { cs: "AGY-1", name: "Antigravity", c: "var(--mint)" },
+  { cs: "CUR-1", name: "cursor", c: "var(--pink)" },
+  { cs: "CDX-2", name: "codex", c: "var(--lilac)" },
+];
+
+/* file-type icons: a little sticker per kind */
+const ICON = {
+  dir: (open) => `<svg class="fi" viewBox="0 0 20 20">${open
+    ? '<path d="M2 5.5c0-1 .8-1.8 1.8-1.8h4l1.8 2h6.6c1 0 1.8.8 1.8 1.8v1H6.2L3.6 15.2 2 14.8z" fill="#ffb800" stroke="#141210" stroke-width="1.7" stroke-linejoin="round"/><path d="M5.6 8.6h12.6l-2.6 7.6H3z" fill="#ffd34d" stroke="#141210" stroke-width="1.7" stroke-linejoin="round"/>'
+    : '<path d="M2 5.5c0-1 .8-1.8 1.8-1.8h4l1.8 2h6.6c1 0 1.8.8 1.8 1.8v7.7c0 1-.8 1.8-1.8 1.8H3.8c-1 0-1.8-.8-1.8-1.8z" fill="#ffc928" stroke="#141210" stroke-width="1.7" stroke-linejoin="round"/>'}</svg>`,
+  js: '<svg class="fi" viewBox="0 0 20 20"><rect x="1.8" y="1.8" width="16.4" height="16.4" rx="4" fill="#ffe14d" stroke="#141210" stroke-width="1.7"/><text x="10.6" y="14.6" text-anchor="middle" font-family="Inter,system-ui" font-weight="900" font-size="8.2" fill="#141210">JS</text></svg>',
+  css: '<svg class="fi" viewBox="0 0 20 20"><rect x="1.8" y="1.8" width="16.4" height="16.4" rx="4" fill="#9a7bff" stroke="#141210" stroke-width="1.7"/><text x="10" y="14.4" text-anchor="middle" font-family="Inter,system-ui" font-weight="900" font-size="10" fill="#fff">#</text></svg>',
+  html: '<svg class="fi" viewBox="0 0 20 20"><rect x="1.8" y="1.8" width="16.4" height="16.4" rx="4" fill="#ff7a45" stroke="#141210" stroke-width="1.7"/><path d="M7.6 6.8 4.8 10l2.8 3.2M12.4 6.8l2.8 3.2-2.8 3.2" fill="none" stroke="#141210" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  json: '<svg class="fi" viewBox="0 0 20 20"><rect x="1.8" y="1.8" width="16.4" height="16.4" rx="4" fill="#2fd38f" stroke="#141210" stroke-width="1.7"/><text x="10" y="14" text-anchor="middle" font-family="JetBrains Mono,monospace" font-weight="900" font-size="8.4" fill="#141210">{}</text></svg>',
+  md: '<svg class="fi" viewBox="0 0 20 20"><rect x="1.8" y="1.8" width="16.4" height="16.4" rx="4" fill="#5ec8ff" stroke="#141210" stroke-width="1.7"/><path d="M5 13V7l2.5 3L10 7v6M12.5 10.5 14.5 13l2-2.5M14.5 7v6" fill="none" stroke="#141210" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+const ext = (p) => (p.split(".").pop() || "");
+const fileIcon = (p) => ICON[ext(p)] || ICON.md;
+
+const TREE = [
+  ["d", "src", 0], ["f", "src/main.js", 1], ["d", "src/sections", 1],
+  ["f", "src/sections/hero.js", 2], ["f", "src/sections/cards.js", 2],
+  ["f", "src/sections/newsletter.js", 2], ["f", "src/sections/footer.js", 2],
+  ["d", "styles", 0], ["f", "styles/tokens.css", 1], ["f", "index.html", 0], ["f", "products.json", 0], ["f", "README.md", 0],
+];
+const CODE = {
+  "src/sections/hero.js": [
+    '<span class="k">export function</span> <span class="t">Hero</span>() {',
+    '  <span class="k">return</span> <span class="s">`&lt;section class="hero"&gt;</span>',
+    '<span class="s">    &lt;h1&gt;Packs for creators&lt;/h1&gt;</span>',
+    '<span class="s">    &lt;p&gt;Presets, LUTs and sounds that just work.&lt;/p&gt;</span>',
+    '<span class="s">    &lt;a class="cta" href="#packs"&gt;Browse packs&lt;/a&gt;</span>',
+    '<span class="s">  &lt;/section&gt;`</span>;',
+    "}",
+  ],
+  "src/sections/cards.js": [
+    '<span class="k">import</span> products <span class="k">from</span> <span class="s">"../../products.json"</span>;',
+    "",
+    '<span class="k">export function</span> <span class="t">Cards</span>() {',
+    '  <span class="k">const</span> items = products.<span class="p">map</span>((p) =&gt; <span class="s">`</span>',
+    '<span class="s">    &lt;article class="card"&gt;&lt;h3&gt;${p.name}&lt;/h3&gt;</span>',
+    '<span class="s">    &lt;p class="price"&gt;$${p.price}&lt;/p&gt;&lt;/article&gt;`</span>);',
+    '  <span class="k">return</span> <span class="s">`&lt;section class="cards"&gt;${items.join("")}&lt;/section&gt;`</span>;',
+    "}",
+  ],
+  "styles/tokens.css": [
+    '<span class="c">/* colours shared by every section */</span>',
+    ":root {",
+    '  --ink: <span class="s">#141210</span>;',
+    '  --accent: <span class="s">#ff5a36</span>;',
+    '  --radius: <span class="s">14px</span>;',
+    "}",
+  ],
+  "src/sections/newsletter.js": [
+    '<span class="k">export function</span> <span class="t">Newsletter</span>() {',
+    '  <span class="k">return</span> <span class="s">`&lt;form class="news"&gt;</span>',
+    '<span class="s">    &lt;input type="email" placeholder="you@studio.com"&gt;</span>',
+    '<span class="s">    &lt;button&gt;Get the drop&lt;/button&gt;&lt;/form&gt;`</span>;',
+    "}",
+  ],
+  "src/main.js": [
+    '<span class="k">import</span> { <span class="t">Hero</span> } <span class="k">from</span> <span class="s">"./sections/hero.js"</span>;',
+    '<span class="k">import</span> { <span class="t">Cards</span> } <span class="k">from</span> <span class="s">"./sections/cards.js"</span>;',
+    "",
+    'document.<span class="p">getElementById</span>(<span class="s">"app"</span>).innerHTML =',
+    '  [<span class="t">Hero</span>(), <span class="t">Cards</span>()].<span class="p">join</span>(<span class="s">""</span>);',
+  ],
+  "src/sections/footer.js": [
+    '<span class="k">export function</span> <span class="t">Footer</span>() {',
+    '  <span class="k">return</span> <span class="s">`&lt;footer&gt;© Vision Pictures&lt;/footer&gt;`</span>;',
+    "}",
+  ],
+};
+const PLAN = [
+  ["CLD-1", "src/sections/hero.js", "building the hero"], ["CDX-1", "src/sections/cards.js", "product cards"],
+  ["AGY-1", "styles/tokens.css", "colour tokens"], ["CUR-1", "src/sections/newsletter.js", "newsletter form"],
+  ["CDX-2", "src/main.js", "wiring it up"], ["CLD-1", "src/sections/footer.js", "footer"],
+];
+const $ = (s) => document.querySelector(s);
+const stage = $("#stage"), win = $("#win"), filesEl = $("#files"), codeEl = $("#code"), tabsEl = $("#etabs");
+const agent = (cs) => AGENTS.find((a) => a.cs === cs);
+/* Every animation loop waits with sleep(). Bumping GEN ends a run: sleeps from
+   the old run never wake up, so all its agents freeze where they are. */
+let GEN = 0;
+const sleep = (ms) => { const g = GEN; return new Promise((r) => setTimeout(() => { if (g === GEN) r(); }, ms)); };
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+const plain = (html) => html.replace(/<[^>]+>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
+
+$("#title").textContent = MISSION;
+$("#roster").innerHTML = AGENTS.map((a, i) => `<button class="agent ${a.master ? "master" : ""}" style="--c:${a.c};--i:${i}"><span class="ava" style="--c:${a.c}"></span>${a.name}${a.master ? "<small>master</small>" : ""}</button>`).join("");
+const CROWN = '<svg class="crown" viewBox="0 0 20 14"><path d="M2 12 3 3l4.5 4L10 1l2.5 6L17 3l1 9z" fill="#ffc928" stroke="#141210" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+$("#chips").innerHTML = AGENTS.map((a) => `<button class="chip ${a.master ? "master" : ""}" data-cs="${a.cs}" style="--c:${a.c}">${a.master ? CROWN : ""}<span class="ava" style="--c:${a.c}"></span><span class="who"><span class="cs">${a.cs}</span><span class="st">${a.master ? "planning" : "idle"}</span></span></button>`).join("");
+
+const openDirs = new Set(["src", "src/sections", "styles"]);
+function drawTree() {
+  filesEl.querySelectorAll(".node").forEach((n) => n.remove());
+  filesEl.insertAdjacentHTML("beforeend", TREE.map(([k, p, d]) =>
+    `<button class="node ${k === "d" ? "dir" : ""}" data-path="${p}" style="--d:${d};${d ? "--guide:block" : ""}">${k === "d" ? ICON.dir(openDirs.has(p)) : fileIcon(p)}<span class="name">${p.split("/").pop()}</span><span class="who"></span></button>`).join(""));
+}
+drawTree();
+
+let open = [], done = 0, edits = 0;
+const cursors = {};
+for (const a of AGENTS.filter((a) => !a.master)) {
+  const node = document.createElement("div");
+  node.className = "cur";
+  node.style.setProperty("--c", a.c);
+  node.innerHTML = `<div class="cur-in"><svg viewBox="0 0 16 20"><path d="M1.5 1.5 L1.5 16.2 L5.4 12.6 L8.1 18.6 L10.6 17.5 L8 11.6 L13.6 11.4 Z"/></svg><span class="tagc"><span class="ava xs" style="--c:var(--card)"></span>${a.cs}<span class="act"></span></span></div>`;
+  $("#cursors").append(node);
+  cursors[a.cs] = node;
+}
+
+function rel(el) {
+  const w = win.getBoundingClientRect(), r = el.getBoundingClientRect();
+  return { x: r.left - w.left, y: r.top - w.top, w: r.width, h: r.height };
+}
+let ENDED = false;
+function moveTo(cs, x, y, ms, force) {
+  if (ENDED && !force) return;
+  const c = cursors[cs];
+  c.classList.remove("parked");
+  c.style.transition = ms ? `transform ${ms}ms linear` : "";
+  if (!ms) { c.classList.remove("moving"); void c.offsetWidth; c.classList.add("moving"); }
+  c.style.transform = `translate(${x}px, ${y}px)`;
+}
+/* While an agent types in horizontal mode its cursor lives INSIDE its own card:
+   it moves with the card when the grid reshuffles and is clipped to the card,
+   so it can never wander into a neighbour's file. */
+function dock(cs, el) {
+  const c = cursors[cs];
+  if (c.parentElement === el) return;
+  const r = c.getBoundingClientRect(), e = el.getBoundingClientRect();
+  c.style.transition = "none";
+  el.append(c);
+  c.style.transform = `translate(${r.left - e.left + el.scrollLeft}px, ${r.top - e.top + el.scrollTop}px)`;
+  void c.offsetWidth;
+  c.style.transition = "";
+}
+function undock(cs) {
+  const c = cursors[cs], home = $("#cursors");
+  if (c.parentElement === home) return;
+  const r = c.getBoundingClientRect(), w = win.getBoundingClientRect();
+  c.style.transition = "none";
+  home.append(c);
+  c.style.transform = `translate(${r.left - w.left}px, ${r.top - w.top}px)`;
+  void c.offsetWidth;
+  c.style.transition = "";
+}
+function act(cs, text) { cursors[cs].querySelector(".act").textContent = text ? `· ${text}` : ""; }
+function chipState(cs, text, working) {
+  const chip = document.querySelector(`.chip[data-cs="${cs}"]`);
+  chip.querySelector(".st").textContent = text;
+  chip.classList.toggle("working", working);
+}
+function park(cs) {
+  const r = rel(document.querySelector(`.chip[data-cs="${cs}"]`));
+  moveTo(cs, r.x + 14, r.y + 12);
+  cursors[cs].classList.add("parked");
+}
+function spawn() {
+  for (const cs in cursors) {
+    const b = rel($("#blob"));
+    cursors[cs].style.transition = "none";
+    cursors[cs].style.transform = `translate(${b.x + 30}px, ${b.y + 30}px) scale(.3)`;
+    void cursors[cs].offsetWidth;
+    setTimeout(() => park(cs), 250 + Math.random() * 600);
+  }
+}
+function burst(x, y) {
+  const colors = ["var(--tomato)", "var(--sky)", "var(--sun)", "var(--mint)", "var(--pink)", "var(--lilac)"];
+  for (let i = 0; i < 22; i++) {
+    const p = document.createElement("i");
+    p.className = `confetti${i % 3 === 0 ? " round" : ""}`;
+    p.style.left = `${x}px`; p.style.top = `${y}px`;
+    p.style.background = colors[i % colors.length];
+    p.style.setProperty("--dx", `${(Math.random() - .5) * 240}px`);
+    p.style.setProperty("--dy", `${-60 - Math.random() * 120 + Math.random() * 180}px`);
+    p.style.setProperty("--r", `${(Math.random() - .5) * 720}deg`);
+    $("#cursors").append(p);
+    setTimeout(() => p.remove(), 1200);
+  }
+}
+function ring(x, y, c) {
+  const r = document.createElement("i");
+  r.className = "ring"; r.style.left = `${x}px`; r.style.top = `${y}px`; r.style.setProperty("--c", c);
+  $("#cursors").append(r); setTimeout(() => r.remove(), 600);
+}
+function ticker(cs, text) {
+  const t = $("#ticker");
+  const a = agent(cs);
+  t.innerHTML = `<span class="tag" style="--c:${a.c}"><span class="ava xs" style="--c:var(--card)"></span>${cs}</span><span>${text}</span>`;
+  t.classList.remove("new"); void t.offsetWidth; t.classList.add("new");
+}
+function bump(id, value) {
+  const el = $(id); el.textContent = value;
+  el.classList.remove("go"); void el.offsetWidth; el.classList.add("go");
+}
+function say(text) {
+  const b = $("#bubble");
+  b.innerHTML = `<b>LEAD</b>${text}`;
+  b.classList.remove("say"); void b.offsetWidth; b.classList.add("say");
+}
+function look(x) { document.querySelectorAll(".eye i").forEach((i) => (i.style.transform = `translate(${x}px, 1px)`)); }
+function whoOn(path, cs) {
+  if (!cs) { const w = document.querySelector(`.node[data-path="${path}"] .who`); if (w) { w.innerHTML = ""; delete w.dataset.cs; } return; }
+  document.querySelectorAll(".node .who").forEach((w) => { if (w.dataset.cs === cs) { w.innerHTML = ""; delete w.dataset.cs; } });
+  const node = document.querySelector(`.node[data-path="${path}"] .who`);
+  if (node && cs) { node.dataset.cs = cs; node.innerHTML = `<span class="ava xs" style="--c:${agent(cs).c}"></span>`; }
+}
+
+/* ===================== one engine for both modes =====================
+   Every agent runs the same loop. Horizontal: everyone picks up a file at
+   once and drops it on the desk. Vertical: an agent waits until nobody else
+   is working, and the single editor shows its file. Flipping the toggle
+   mid-run changes only how the NEXT file is picked up; work in progress
+   carries on, and both views are drawn from the same cards. */
+const desk = $("#desk");
+const FILES = ["src/sections/hero.js", "src/sections/cards.js", "styles/tokens.css", "src/sections/newsletter.js", "src/sections/footer.js", "src/main.js"];
+const TASK = {
+  "src/sections/hero.js": "building the hero", "src/sections/cards.js": "making product cards", "styles/tokens.css": "adding colour tokens",
+  "src/sections/newsletter.js": "building the newsletter form", "src/sections/footer.js": "writing the footer", "src/main.js": "wiring it all up",
+};
+const STATE = (location.hash.slice(1) || "v").split("-");
+let MODE = STATE[0] === "h" ? "h" : "v";
+const IDLE = STATE[1] === "idle";
+let queue = [];
+const work = new Map(); // path -> { cs, card, started }
+let vfile = null;
+
+function deskItems() {
+  return [...desk.children].filter((e) => (e.classList.contains("fcard") || e.classList.contains("slot")) && !e.classList.contains("out"));
+}
+/** Change the desk, then glide every card from where it was to where it is now (FLIP). */
+function layoutDesk(mutate) {
+  const visible = MODE === "h";
+  const before = new Map(visible ? deskItems().map((e) => [e, e.getBoundingClientRect()]) : []);
+  mutate();
+  const items = deskItems();
+  const n = Math.max(1, items.length);
+  const cols = n <= 1 ? 1 : n === 2 ? 2 : n === 3 ? 3 : n === 4 ? 2 : n <= 6 ? 3 : 4;
+  desk.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
+  desk.style.gridTemplateRows = `repeat(${Math.ceil(n / cols)}, minmax(0, 1fr))`;
+  desk.dataset.n = String(items.length);
+  if (!visible) return;
+  for (const e of items) {
+    const b = before.get(e);
+    if (!b) continue;
+    const a = e.getBoundingClientRect();
+    if (!a.width || !a.height) continue;
+    e.animate(
+      [{ transformOrigin: "0 0", transform: `translate(${b.left - a.left}px, ${b.top - a.top}px) scale(${b.width / a.width}, ${b.height / a.height})` },
+       { transformOrigin: "0 0", transform: "none" }],
+      { duration: 560, easing: "cubic-bezier(.34, 1.25, .64, 1)" },
+    );
+  }
+}
+function makeCard(path, cs) {
+  const a = agent(cs);
+  const parts = path.split("/");
+  const card = document.createElement("article");
+  card.className = "fcard";
+  card.dataset.path = path;
+  card.style.setProperty("--c", a.c);
+  card.innerHTML = `<header class="fcard-head">${fileIcon(path)}<span class="nm">${parts.pop()}</span><span class="dir">${parts.join("/")}</span>` +
+    `<span class="by"><span class="ava xs" style="--c:${a.c}"></span>${cs}<span class="dots"><i></i><i></i><i></i></span></span></header><div class="code"></div>`;
+  return card;
+}
+
+/* ---- the single editor (vertical) is a view of one card */
+function renderV() {
+  if (!vfile) return;
+  if (!open.includes(vfile)) open.push(vfile);
+  if (open.length > 4) open.shift();
+  const job = work.get(vfile);
+  tabsEl.innerHTML = open.map((p) => {
+    const owner = work.get(p)?.cs || PLAN.find(([, f]) => f === p)?.[0] || "CLD-1";
+    return `<div class="etab ${p === vfile ? "on" : ""}" style="--c:${agent(owner).c}">${fileIcon(p)}${p.split("/").pop()}<span class="x">×</span></div>`;
+  }).join("");
+  const parts = vfile.split("/");
+  $("#crumbs").innerHTML = parts.map((p, i) => (i === parts.length - 1 ? `<b>${p}</b>` : `<span>${p}</span><span class="sep">›</span>`)).join("") +
+    (job ? `<span class="doing" style="--c:${agent(job.cs).c}"><span class="ava xs" style="--c:${agent(job.cs).c}"></span>${job.cs} is ${TASK[vfile]}<span class="dots"><i></i><i></i><i></i></span></span>` : "");
+  document.querySelectorAll(".node").forEach((n) => n.classList.toggle("on", n.dataset.path === vfile));
+  const card = job?.card || desk.querySelector(`.fcard[data-path="${CSS.escape(vfile)}"]`);
+  codeEl.innerHTML = card ? card.querySelector(".code").innerHTML : "";
+  const typed = codeEl.children.length;
+  const c = job ? agent(job.cs).c : "var(--ink-3)";
+  $("#minimap").innerHTML = (CODE[vfile] || []).map((l, i) => `<i class="${i < typed ? "hot" : ""}" style="--c:${c};--w:${Math.max(10, Math.min(100, plain(l).length * 1.6))}%"></i>`).join("");
+}
+function showV(path) {
+  vfile = path;
+  renderV();
+  const tab = tabsEl.querySelector(".etab.on");
+  if (tab) { tab.classList.remove("new"); void tab.offsetWidth; tab.classList.add("new"); }
+}
+
+/* ---- where an agent's cursor goes while it types line i of its file */
+function typingSpot(cs, path, i, chars) {
+  if (MODE === "h") {
+    const code = work.get(path)?.card.querySelector(".code");
+    const row = code?.children[i];
+    if (row && row.classList.contains("ln")) {
+      dock(cs, code);
+      const src = row.querySelector(".src");
+      const lh = parseFloat(getComputedStyle(code).lineHeight) || 20;
+      const charW = parseFloat(getComputedStyle(code).fontSize) * 0.6;
+      const x0 = row.offsetLeft + src.offsetLeft - 2;
+      const wrapped = row.offsetHeight > lh * 1.5;
+      const end = wrapped ? x0 + src.offsetWidth - 10 : x0 + Math.max(4, chars * charW);
+      const max = Math.max(x0 + 4, code.clientWidth - 78); // keep the name tag inside the card
+      return { x0, x1: Math.min(end, max), y: row.offsetTop + row.offsetHeight - lh };
+    }
+  }
+  undock(cs);
+  const code = vfile === path ? codeEl : null;
+  const row = code?.children[i]?.querySelector(".src");
+  if (!row) {
+    const r = rel(document.querySelector(`.node[data-path="${path}"] .name`));
+    return { x0: r.x + r.w + 10, x1: r.x + r.w + 10, y: r.y + 2 };
+  }
+  const r = rel(row);
+  const w = parseFloat(getComputedStyle(code).fontSize) * 0.6;
+  return { x0: r.x - 2, x1: r.x + Math.max(4, chars * w), y: r.y };
+}
+
+async function typeAll(job, path, cs) {
+  const lines = CODE[path] || [];
+  const c = agent(cs).c;
+  const code = job.card.querySelector(".code");
+  for (let i = 0; i < lines.length; i++) {
+    const chars = Math.max(1, plain(lines[i]).length);
+    const dur = Math.min(1100, 60 + chars * (MODE === "h" ? 22 : 16));
+    const row = document.createElement("div");
+    row.className = "ln typing edited";
+    row.style.cssText = `--c:${c};--hl:color-mix(in srgb, ${c} 40%, transparent);--n:${chars};--dur:${dur}ms`;
+    row.innerHTML = `<span class="no">${i + 1}</span><span class="blame"></span><span class="src">${lines[i] || " "}</span>`;
+    code.append(row);
+    if (MODE === "v" && vfile === path) {
+      codeEl.append(row.cloneNode(true));
+      const mark = $("#minimap").children[i];
+      if (mark) { mark.classList.add("hot"); mark.style.setProperty("--c", c); }
+    }
+    if (MODE === "h" && row.offsetTop + row.offsetHeight > code.clientHeight + code.scrollTop - 8) {
+      code.scrollTo({ top: row.offsetTop - code.clientHeight * 0.5, behavior: "smooth" });
+    }
+    await sleep(40);
+    const spot = typingSpot(cs, path, i, chars);
+    moveTo(cs, spot.x0, spot.y);
+    await sleep(30);
+    moveTo(cs, spot.x1, spot.y, dur);
+    bump("#edits", ++edits);
+    await sleep(dur + 80 + (MODE === "h" ? Math.random() * 160 : 0));
+    row.classList.replace("typing", "typed");
+    const mirror = vfile === path ? codeEl.children[i] : null;
+    if (mirror) mirror.classList.replace("typing", "typed");
+  }
+}
+
+async function waitTurn() {
+  while (MODE === "v" && work.size > 0) await sleep(200);
+}
+
+async function worker(cs, delay) {
+  await sleep(delay);
+  while (true) {
+    await waitTurn();
+    const path = queue.shift();
+    if (!path) break;
+    const a = agent(cs);
+    const job = { cs, card: makeCard(path, cs), started: Date.now() };
+    work.set(path, job); // claimed before any await: vertical never runs two at once
+    chipState(cs, "grabbing file", true);
+    // 1. fly to the file in the tree and pick it up
+    const node = document.querySelector(`.node[data-path="${path}"]`);
+    const nr = rel(node.querySelector(".name"));
+    act(cs, "");
+    moveTo(cs, nr.x + nr.w + 10, nr.y + 2);
+    ticker(cs, `grabbed <b>${path}</b>`);
+    await sleep(880);
+    ring(nr.x + nr.w + 12, nr.y + 9, a.c);
+    node.style.setProperty("--c", a.c);
+    node.classList.remove("hit"); void node.offsetWidth; node.classList.add("hit");
+    whoOn(path, cs);
+    if (MODE === "h") {
+      // 2. a slot opens on the desk and the others make room; 3. carry it over and drop it
+      let slot;
+      layoutDesk(() => {
+        slot = document.createElement("div");
+        slot.className = "slot";
+        slot.style.setProperty("--c", a.c);
+        slot.textContent = `${cs} is bringing ${path.split("/").pop()}`;
+        desk.append(slot);
+      });
+      const ghost = document.createElement("div");
+      ghost.className = "ghost";
+      ghost.innerHTML = `${fileIcon(path)}${path.split("/").pop()}`;
+      ghost.style.transition = "none";
+      ghost.style.transform = `translate(${nr.x + nr.w + 4}px, ${nr.y + 16}px) rotate(-6deg) scale(.8)`;
+      $("#cursors").append(ghost);
+      void ghost.offsetWidth;
+      ghost.style.transition = "";
+      await sleep(120);
+      const sr = rel(slot);
+      const tx = sr.x + sr.w / 2, ty = sr.y + sr.h / 2;
+      act(cs, "carrying");
+      chipState(cs, "carrying file", true);
+      moveTo(cs, tx, ty - 4);
+      ghost.style.transform = `translate(${tx - 6}px, ${ty + 14}px) rotate(4deg) scale(1)`;
+      await sleep(950);
+      ghost.animate([{ opacity: 1 }, { opacity: 0, transform: `translate(${tx - 6}px, ${ty + 14}px) scale(1.6)` }], { duration: 220, fill: "forwards" });
+      setTimeout(() => ghost.remove(), 230);
+      layoutDesk(() => slot.replaceWith(job.card));
+      if (MODE === "h") { job.card.classList.add("in"); ring(tx, ty, a.c); }
+    } else {
+      layoutDesk(() => desk.append(job.card));
+      showV(path);
+    }
+    await sleep(380);
+    // 4. type
+    chipState(cs, "typing…", true);
+    act(cs, "typing");
+    ticker(cs, `is ${TASK[path]} in <b>${path.split("/").pop()}</b>`);
+    await typeAll(job, path, cs);
+    undock(cs);
+    act(cs, "");
+    // 5. done
+    if (!node.querySelector(".m")) node.insertAdjacentHTML("beforeend", `<span class="m" style="--c:${a.c}">M</span>`);
+    job.card.classList.add("done");
+    job.card.insertAdjacentHTML("beforeend", `<span class="stamp">DONE</span>`);
+    node.querySelector(".stamp")?.remove();
+    node.insertAdjacentHTML("beforeend", `<span class="stamp">DONE</span>`);
+    const spotEl = MODE === "h" ? job.card : node;
+    const cr = rel(spotEl);
+    burst(cr.x + cr.w - 50, cr.y + (MODE === "h" ? 50 : 10));
+    done += 1;
+    bump("#tasks", done);
+    $("#prog").style.width = `${Math.min(100, (done / FILES.length) * 100)}%`;
+    chipState(cs, "done ✓", false);
+    ticker(cs, `finished <b>${path.split("/").pop()}</b>`);
+    $("#blob").className = "blob happy pop";
+    say(MODE === "v" ? `Nice one, ${cs}. Next one's up.` : `${cs} finished ${path.split("/").pop()}.`);
+    setTimeout(() => ($("#blob").className = work.size ? "blob busy" : "blob"), 700);
+    await sleep(MODE === "h" ? 1700 : 900);
+    whoOn(path, null);
+    work.delete(path);
+    if (vfile === path) renderV();
+    if (MODE === "h") {
+      job.card.classList.add("out");
+      await sleep(420);
+      layoutDesk(() => job.card.remove());
+    } else {
+      layoutDesk(() => job.card.remove());
+    }
+    park(cs);
+    chipState(cs, "idle", false);
+    await sleep(250);
+  }
+  park(cs);
+  chipState(cs, "idle", false);
+}
+
+async function run() {
+  $("#tasks").parentElement.lastChild.textContent = ` of ${FILES.length} tasks`;
+  await sleep(1000);
+  while (true) {
+    queue = [...FILES];
+    done = 0; edits = 0;
+    bump("#tasks", 0); bump("#edits", 0); $("#prog").style.width = "0%";
+    document.querySelectorAll(".node .m, .node .stamp").forEach((e) => e.remove());
+    $("#blob").className = "blob busy"; look(3);
+    say(MODE === "h"
+      ? "Everyone go: CLD-1 hero, CDX-1 cards, AGY-1 tokens, CUR-1 newsletter, CDX-2 footer. Next free agent takes main.js."
+      : "One at a time: CLD-1 starts with the hero, then CDX-1 takes the cards.");
+    chipState("LEAD", "assigning", true);
+    await sleep(900);
+    chipState("LEAD", "watching", false);
+    const crew = AGENTS.filter((a) => !a.master).map((a) => a.cs);
+    await Promise.all(crew.map((cs, i) => worker(cs, i * 380)));
+    $("#blob").className = "blob happy pop"; look(-3);
+    say("All six files are done. Checking the page now.");
+    await sleep(3200);
+    open = []; vfile = null; tabsEl.innerHTML = ""; $("#crumbs").innerHTML = ""; codeEl.innerHTML = ""; $("#minimap").innerHTML = "";
+  }
+}
+
+/* ---- the toggle: flips the view and the pick-up rule, never stops the run */
+function setMode(mode, announce) {
+  if (mode === MODE && announce) return;
+  if (announce) Object.keys(cursors).forEach(undock); // leave cards while they are still on screen
+  MODE = mode;
+  history.replaceState(null, "", `#${MODE}${IDLE ? "-idle" : ""}`);
+  stage.classList.toggle("horizontal", MODE === "h");
+  document.querySelectorAll("#mode button").forEach((b) => b.classList.toggle("on", b.dataset.mode === MODE));
+  $("#modeNote").textContent = MODE === "h"
+    ? "Horizontal: every agent works at the same time, each in its own file."
+    : "Vertical: one agent at a time, each picks up where the last one stopped.";
+  $("#modePill").textContent = MODE === "h" ? "Horizontal · all at once" : "Vertical · one at a time";
+  if (IDLE || !announce) return;
+  if (MODE === "h") {
+    document.querySelectorAll(".node.on").forEach((n) => n.classList.remove("on"));
+    layoutDesk(() => {});
+    deskItems().forEach((e, i) => e.animate([{ transform: "scale(.7) rotate(-4deg)", opacity: 0 }, { transform: "none", opacity: 1 }], { duration: 480, delay: i * 70, easing: "cubic-bezier(.34,1.56,.64,1)", fill: "backwards" }));
+    say(work.size > 1 ? "Horizontal: everyone keeps going, free agents grab the next files." : "Horizontal: everyone grab a file.");
+  } else {
+    const latest = [...work.entries()].sort((a, b) => b[1].started - a[1].started)[0];
+    if (latest) showV(latest[0]);
+    say(work.size > 1 ? `Vertical: ${work.size} agents finish what they started, then it's one at a time.` : "Vertical: one at a time from here.");
+  }
+  $("#blob").classList.add("pop");
+  setTimeout(() => $("#blob").classList.remove("pop"), 500);
+}
+document.querySelectorAll("#mode button").forEach((b) => (b.onclick = () => setMode(b.dataset.mode, true)));
+setMode(MODE, false);
+
+/* ---- End run: click once to arm, again within 3s to end */
+let armedAt = 0;
+const stopBtn = document.querySelector(".stop");
+stopBtn.onclick = () => {
+  if (ENDED) return;
+  if (Date.now() - armedAt > 3000) {
+    armedAt = Date.now();
+    stopBtn.classList.add("armed");
+    stopBtn.lastChild.textContent = "Click again to end";
+    setTimeout(() => { if (Date.now() - armedAt >= 3000 && !ENDED) { stopBtn.classList.remove("armed"); stopBtn.lastChild.textContent = "End run"; } }, 3100);
+    return;
+  }
+  endRun();
+};
+async function endRun() {
+  ENDED = true;
+  GEN += 1;
+  Object.keys(cursors).forEach(undock);
+  stopBtn.lastChild.textContent = "Ending…";
+  stage.classList.add("ending");
+  $("#blob").className = "blob busy";
+  say("Stopping everyone. Work so far stays on disk.");
+  ticker("LEAD", "ended the run");
+  document.querySelectorAll(".chip").forEach((c) => c.classList.remove("working"));
+  document.querySelectorAll(".chip .st").forEach((t) => (t.textContent = "stopped"));
+  document.querySelectorAll(".crumbs .doing, .fcard-head .by .dots").forEach((e) => e.remove());
+  const b = rel($("#blob"));
+  Object.entries(cursors).forEach(([cs, c], i) => setTimeout(() => {
+    c.classList.remove("parked");
+    act(cs, "");
+    moveTo(cs, b.x + 26, b.y + 26, 0, true);
+    setTimeout(() => (c.style.opacity = "0"), 650);
+  }, i * 90));
+  deskItems().forEach((e, i) => setTimeout(() => e.classList.add("out"), 200 + i * 80));
+  await wait(1500);
+  $("#blob").className = "blob pop";
+  await wait(450);
+  goIdle();
+}
+function resetRun() {
+  Object.keys(cursors).forEach(undock);
+  queue = []; work.clear(); open = []; vfile = null; done = 0; edits = 0;
+  desk.querySelectorAll(".fcard, .slot").forEach((e) => e.remove());
+  layoutDesk(() => {});
+  tabsEl.innerHTML = ""; $("#crumbs").innerHTML = ""; codeEl.innerHTML = ""; $("#minimap").innerHTML = "";
+  document.querySelectorAll(".node .m, .node .stamp, .ghost, .confetti, .ring").forEach((e) => e.remove());
+  document.querySelectorAll(".node").forEach((n) => { n.classList.remove("on"); const w = n.querySelector(".who"); if (w) { w.innerHTML = ""; delete w.dataset.cs; } });
+  document.querySelectorAll(".chip").forEach((c) => c.classList.remove("working"));
+  document.querySelectorAll(".chip .st").forEach((t, i) => (t.textContent = i ? "idle" : "planning"));
+  bump("#tasks", 0); bump("#edits", 0); $("#prog").style.width = "0%";
+  stage.classList.remove("ending");
+  stopBtn.classList.remove("armed"); stopBtn.lastChild.textContent = "End run"; armedAt = 0;
+  for (const c of Object.values(cursors)) { c.style.opacity = ""; c.classList.remove("parked"); }
+}
+function goIdle() {
+  GEN += 1;
+  resetRun();
+  stage.classList.replace("live", "idle");
+  $("#blob").className = "blob";
+  $("#title").innerHTML = "What should we <em>build</em> today?";
+  $("#input").placeholder = "Describe the mission for swarm testing…";
+  $("#toIdle").classList.add("on"); $("#toLive").classList.remove("on");
+}
+function goLive() {
+  GEN += 1;
+  ENDED = false;
+  resetRun();
+  stage.classList.replace("idle", "live");
+  $("#title").textContent = MISSION;
+  $("#input").placeholder = "Tell LEAD anything, it passes it on…";
+  $("#toLive").classList.add("on"); $("#toIdle").classList.remove("on");
+  win.style.animation = "none"; void win.offsetWidth; win.style.animation = "";
+  setTimeout(spawn, 100);
+  run();
+}
+document.querySelector(".composer").addEventListener("submit", () => {
+  if (stage.classList.contains("idle")) { $("#input").value = ""; goLive(); }
+  else { say(`Got it: "${$("#input").value || "keep going"}". Passing it on.`); $("#input").value = ""; }
+});
+
+$("#toIdle").onclick = () => { if (!stage.classList.contains("idle")) goIdle(); };
+$("#toLive").onclick = () => { if (!stage.classList.contains("live")) goLive(); };
+document.addEventListener("mousemove", (e) => {
+  if (stage.classList.contains("idle")) look(((e.clientX / innerWidth) - .5) * 12);
+});
+if (IDLE) {
+  stage.classList.replace("live", "idle");
+  $("#title").innerHTML = "What should we <em>build</em> today?";
+  $("#input").placeholder = "Describe the mission for swarm testing…";
+  $("#toIdle").classList.add("on"); $("#toLive").classList.remove("on");
+} else {
+  setTimeout(spawn, 200);
+  run();
+}
+</script>
+</body>
+</html>

@@ -8,6 +8,13 @@ import sys
 
 
 def main() -> None:
+    if "--swarm-bridge" in sys.argv[1:]:
+        # Started by an agent CLI (Antigravity) as its Zani Swarm MCP server.
+        from core.swarm.bridge import main as bridge_main
+
+        bridge_main()
+        return
+
     parser = argparse.ArgumentParser(prog="zani-backend")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8787)

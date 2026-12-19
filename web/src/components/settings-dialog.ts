@@ -3,6 +3,7 @@ import { icons } from "../icons";
 import {
   DEFAULT_PREFS,
   FREQUENCY_MERGE_THRESHOLD_MAX,
+  SWARM_MAX_AGENTS_LIMIT,
   FREQUENCY_MERGE_THRESHOLD_MIN,
   THEME_FAMILIES,
   UI_THEMES,
@@ -89,6 +90,9 @@ export class SettingsDialog {
   private tab: SettingsTab = "themes";
   private readonly tabButtons = new Map<SettingsTab, HTMLButtonElement>();
   private readonly tabPanels = new Map<SettingsTab, HTMLElement>();
+  private swarmSection!: HTMLElement;
+  private swarmSlider!: HTMLInputElement;
+  private swarmValue!: HTMLElement;
   private readonly uiThemeButtons = new Map<UIThemeId, HTMLButtonElement>();
   private readonly familyButtons = new Map<ThemeFamilyId, HTMLButtonElement>();
   private readonly modeDarkBtn: HTMLButtonElement;
@@ -355,6 +359,23 @@ export class SettingsDialog {
     );
     this.frequencySection.hidden = true;
 
+    this.swarmValue = el("span", { class: "settings-range-val", text: "12" });
+    this.swarmSlider = el("input", {
+      class: "settings-range",
+      attrs: { type: "range", min: "2", max: String(SWARM_MAX_AGENTS_LIMIT), step: "1", "aria-label": "Most agents in a swarm" },
+    }) as HTMLInputElement;
+    this.swarmSlider.addEventListener("input", () => {
+      const value = Number(this.swarmSlider.value);
+      this.swarmValue.textContent = String(value);
+      this.updatePrefs({ swarmMaxAgents: value });
+    });
+    this.swarmSection = section(
+      "Most agents in a swarm",
+      `How many agents one workspace can hold in Swarm (up to ${SWARM_MAX_AGENTS_LIMIT}). Every agent is a real CLI running on this computer, so past a dozen or so it gets heavy.`,
+      el("div", { class: "settings-range-row", children: [this.swarmSlider, this.swarmValue] }),
+    );
+    this.swarmSection.hidden = true;
+
     const panel = (id: SettingsTab, children: HTMLElement[]) => {
       const node = el("div", {
         class: "settings-panel",
@@ -368,6 +389,7 @@ export class SettingsDialog {
     const themesPanel = panel("themes", [
       section("Theme", "Changes the whole layout. Your terminals keep running.", uiThemeGrid),
       this.frequencySection,
+      this.swarmSection,
       el("p", {
         class: "settings-note",
         text: "Colour palette, dark/light, density and font size (in Appearance) apply to every theme.",
@@ -548,6 +570,10 @@ export class SettingsDialog {
 
     this.cwdProjectBtn.classList.toggle("is-selected", this.globalCwd);
     this.cwdCustomBtn.classList.toggle("is-selected", !this.globalCwd);
+
+    this.swarmSection.hidden = this.prefs.uiTheme !== "swarm";
+    this.swarmSlider.value = String(this.prefs.swarmMaxAgents);
+    this.swarmValue.textContent = String(this.prefs.swarmMaxAgents);
 
     const fq = this.prefs.uiTheme === "frequency";
     this.frequencySection.hidden = !fq;

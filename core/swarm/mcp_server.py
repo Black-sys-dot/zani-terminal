@@ -22,6 +22,8 @@ PREFIX = "/swarm-mcp/"
 
 INSTRUCTIONS = """\
 You are inside a ZANI SWARM — not a bare terminal.
+(Zani Swarm is the Zani Harness desktop app's multi-agent mode. It is not your own CLI's swarm, team or
+subagent feature: do not start one of those for this mission; your teammates are the agents listed here.)
 
 What that means:
 - Several AI agents (Claude, Codex, Cursor, …) work on the SAME codebase at the SAME time, each in its own
@@ -115,7 +117,7 @@ def build_server() -> FastMCP:
     async def note(ctx: Context, text: str, kind: str = "note") -> str:
         return await _call(hub.note, _token(ctx), text, kind)
 
-    @mcp.tool(description="Send a message to teammates. to = a callsign ('CDX-1'), several ('CLD-1, CDX-2'), 'master' or 'all'. Children's direct messages are copied to the master. Use it to ask an owner for a change in their file, to hand over an interface, or to ask the master.")
+    @mcp.tool(description="Send a message to teammates. to = a callsign ('CDX-1'), several ('CLD-1, CDX-2'), 'master', 'all', or 'human' to answer the person watching (shown on their screen; the master uses it to reply when the human messages it). Children's direct messages are copied to the master. Use it to ask an owner for a change in their file, to hand over an interface, or to ask the master.")
     async def post(ctx: Context, to: str, text: str) -> str:
         return await _call(hub.post, _token(ctx), to, text)
 

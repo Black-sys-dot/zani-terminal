@@ -16,6 +16,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import subprocess
 import threading
 import time
@@ -28,18 +29,21 @@ CHILD = "child"
 
 # Neon accents in the spirit of the reel; the master is always orange.
 COLORS = [
-    "#ff6a1a",
-    "#22d3ee",
-    "#e879f9",
-    "#a3e635",
-    "#facc15",
-    "#818cf8",
-    "#fb7185",
-    "#2dd4bf",
-    "#60a5fa",
-    "#c084fc",
-    "#4ade80",
-    "#f472b6",
+    # Toybox palette: the master is sunflower, children get the bright stickers.
+    "#ffc928",
+    "#ff5a36",
+    "#5ec8ff",
+    "#2fd38f",
+    "#ff74c4",
+    "#9a7bff",
+    "#ff9f1c",
+    "#2f5bff",
+    "#7ddf3a",
+    "#ff4f7b",
+    "#14c7b8",
+    "#c06bff",
+    "#f5a3ff",
+    "#ffd84d",
 ]
 
 IGNORED_DIRS = frozenset(
@@ -67,6 +71,7 @@ IGNORED_DIRS = frozenset(
 MAX_FILE_BYTES = 512 * 1024
 MAX_TREE_FILES = 4000
 ACTIVE = ("todo", "doing", "blocked")
+MODES = ("horizontal", "vertical")
 
 _PREFIXES = {
     "claude": "CLD",
@@ -139,6 +144,10 @@ class Member:
     kickoff_text: str = ""
     nudges: list[str] = field(default_factory=list)
     read_versions: dict[str, int] = field(default_factory=dict)
+    # Model the agent runs on ("" = its CLI's default), and one asked for mid-run
+    # that waits until the agent is between steps.
+    model: str = ""
+    pending_model: str | None = None
 
     def public(self) -> dict[str, Any]:
         data = asdict(self)
@@ -185,8 +194,16 @@ class SwarmRun:
         cwd: str,
         goal: str,
         check_command: str,
+        auto_approve: bool = True,
+        mode: str = "horizontal",
     ) -> None:
         self.id = f"run_{int(_now())}_{secrets.token_hex(3)}"
+        # horizontal: every agent works at once. vertical: one task at a time,
+        # the next starts when the one before it is done. Switchable mid-run.
+        self.mode = mode if mode in MODES else "horizontal"
+        # Agents start in their CLI's no-prompt mode with the folder trusted, and
+        # any yes/no question left on screen is answered "yes" by the harness.
+        self.auto_approve = auto_approve
         self.workspace_id = workspace_id
         self.workspace_name = workspace_name
         self.cwd = os.path.abspath(cwd)
@@ -212,6 +229,8 @@ class SwarmRun:
         self.round_summaries: list[dict[str, Any]] = []
         self.total_edits = 0
         self.finished_at: float | None = None
+        # What happened in this folder last time (goal, outcome, report): given to a fresh master.
+        self.previous = ""
 
     # ---------------------------------------------------------------- lookup
 
@@ -250,7 +269,30 @@ class SwarmRun:
         return [t for t in sorted(self.tasks.values(), key=lambda t: t.id) if t.owner == callsign and t.status in statuses]
 
     def waiting_on(self, task: Task) -> list[int]:
-        return [dep for dep in task.depends_on if dep in self.tasks and self.tasks[dep].status != "done"]
+        waits = [dep for dep in task.depends_on if dep in self.tasks and self.tasks[dep].status != "done"]
+        turn = self.turn_ahead(task)
+        if turn is not None and turn not in waits:
+            waits.append(turn)
+        return waits
+
+    def turn_ahead(self, task: Task) -> int | None:
+        """Vertical mode: the open task an unstarted task waits its turn behind.
+
+        Only unstarted (todo) tasks wait; work already under way always carries
+        on, so switching modes mid-run never stops anyone."""
+        if self.mode != "vertical" or task.status != "todo":
+            return None
+        master = self.master()
+        earlier = [
+            t.id
+            for t in self.tasks.values()
+            if t.id < task.id and t.status in ("todo", "doing") and (master is None or t.owner != master.callsign)
+        ]
+        return min(earlier) if earlier else None
+
+    def ready_ids(self) -> set[int]:
+        """Unstarted tasks that may start now."""
+        return {t.id for t in self.tasks.values() if t.status == "todo" and not self.waiting_on(t)}
 
     def zani_dir(self) -> Path:
         return Path(self.cwd) / ".zani" / "swarm"
@@ -339,6 +381,8 @@ class SwarmHub:
         check_command: str,
         master_pane: int,
         panes: list[dict[str, Any]],
+        auto_approve: bool = True,
+        mode: str = "horizontal",
     ) -> SwarmRun:
         if not goal.strip():
             raise SwarmError("Give the swarm a goal.")
@@ -348,15 +392,19 @@ class SwarmHub:
             raise SwarmError("Pick which pane is the master.")
         with self.lock:
             old = self.runs.get(workspace_id)
+            previous = self._summary_of(old) if old is not None else self._load_last_run(cwd)
             if old is not None:
-                self._retire(old, "stopped")
+                self._retire(old, "stopped" if old.status != "done" else "done")
             run = SwarmRun(
                 workspace_id=workspace_id,
                 workspace_name=workspace_name,
                 cwd=cwd,
                 goal=goal,
                 check_command=check_command,
+                auto_approve=auto_approve,
+                mode=mode,
             )
+            run.previous = previous
             counters: dict[str, int] = collections.Counter()
             color_i = 1
             for index, pane in enumerate(panes):
@@ -379,6 +427,7 @@ class SwarmHub:
                     command=pane.get("command", ""),
                     pane_index=index,
                     color=color,
+                    model=pane.get("model", "") or "",
                 )
                 self.tokens[token] = (workspace_id, token)
             self.runs[workspace_id] = run
@@ -401,6 +450,7 @@ class SwarmHub:
     def _retire(self, run: SwarmRun, status: str) -> None:
         run.status = status
         run.finished_at = run.finished_at or _now()
+        self._save_last_run(run)
         for token in list(run.members):
             self.tokens.pop(token, None)
         self.runs.pop(run.workspace_id, None)
@@ -457,6 +507,74 @@ class SwarmHub:
             member.kicked_off = linked
             self._activity(run, member.callsign, "launch", f"{member.agent_name} launched" + ("" if linked else " (not linked to MCP)"))
         self._dirty(run)
+
+    def _announce_turns(self, run: SwarmRun, ready_before: set[int], skip: set[int] | None = None) -> None:
+        """Ping owners whose queued task may start now (vertical mode turns)."""
+        for task_id in sorted(run.ready_ids() - ready_before - (skip or set())):
+            task = run.tasks[task_id]
+            if run.tasks_of(task.owner, ("doing",)):
+                self._event(run, "unblocked", "ZANI", f"#{task.id} {task.title} is free to start once you finish your current task", [task.owner])
+                self._queue_nudge(run, task.owner, f"#{task.id} is next for you, after your current task")
+            else:
+                self._event(run, "unblocked", "ZANI", f"#{task.id} {task.title}: your turn, start now", [task.owner])
+                self._queue_nudge(run, task.owner, f"your turn: start #{task.id}")
+
+    def set_mode(self, workspace_id: str, mode: str) -> bool:
+        """Switch horizontal/vertical mid-run. Work under way carries on; only how
+        unstarted tasks are released changes."""
+        if mode not in MODES:
+            raise SwarmError("Mode is horizontal or vertical.")
+        with self.lock:
+            run = self.runs.get(workspace_id)
+            if run is None:
+                return False
+            if run.mode == mode:
+                return True
+            ready_before = run.ready_ids()
+            run.mode = mode
+            master = run.master()
+            if mode == "vertical":
+                text = ("The human switched the swarm to VERTICAL: one task at a time. Work already under way finishes; "
+                        "unstarted tasks now start one after another, each when the one before it is done. Keep assigning "
+                        "as usual; the harness releases them in order.")
+            else:
+                text = ("The human switched the swarm to HORIZONTAL: every agent works at the same time. Queued tasks "
+                        "start now; give idle agents work in parallel.")
+            self._event(run, "mode", "HUMAN", text, [master.callsign] if master else None)
+            if master:
+                self._queue_nudge(run, master.callsign, f"swarm switched to {mode} mode")
+            self._activity(run, "HUMAN", "mode", f"switched the swarm to {mode}")
+            self._announce_turns(run, ready_before)
+            self._write_discussion(run)
+            self._persist(run, {"kind": "mode", "mode": mode})
+        self._fx(run, {"kind": "mode", "mode": mode})
+        self._dirty(run)
+        return True
+
+    def request_model(self, workspace_id: str, pane_index: int, model: str) -> str:
+        """Switch a live agent's model. Returns "saved" (no live agent: used at its
+        next start), "same", or "queued" (applied when the agent is between steps)."""
+        with self.lock:
+            run = self.runs.get(workspace_id)
+            member = run.by_pane(pane_index) if run else None
+            if run is None or member is None:
+                return "saved"
+            if member.model == model and member.pending_model is None:
+                return "same"
+            if not member.session_id or member.status in ("offline", "exited"):
+                member.model = model
+                member.pending_model = None
+                self._activity(run, member.callsign, "model", f"{member.callsign} will start on {model or 'its default model'}")
+                result = "saved"
+            else:
+                member.pending_model = model
+                self._activity(
+                    run, member.callsign, "model",
+                    f"{member.callsign} switches to {model or 'its default model'} once it finishes its current step",
+                )
+                result = "queued"
+        self._dirty(run)
+        return result
 
     def set_presence(self, run: SwarmRun, member: Member, status: str, activity: str) -> bool:
         changed = member.status != status or member.activity != activity
@@ -602,6 +720,11 @@ class SwarmHub:
             f"YOU          {member.callsign} ({member.agent_name}) · {member.role}"
             + (f" · master is {master.callsign} ({master.agent_name})" if master and master is not member else ""),
             f"MISSION      {run.goal}",
+            "MODE         " + (
+                "vertical: one task at a time; a queued task starts when the one before it is done (you get a 'your turn' ping)"
+                if run.mode == "vertical"
+                else "horizontal: every agent works at the same time"
+            ),
         ]
         if run.check_command:
             lines.append(f"CHECK        `{run.check_command}` runs when the master closes a round")
@@ -941,6 +1064,8 @@ class SwarmHub:
         with self.lock:
             run, member = self.member_for_token(token)
             self._touch(run, member)
+            if (to or "").strip().lower() in ("human", "you", "user"):
+                return self._post_human(run, member, text)
             targets = self._targets(run, member, to)
             message = {
                 "id": len(run.messages) + 1,
@@ -969,6 +1094,85 @@ class SwarmHub:
         self._dirty(run)
         return f"✓ sent to {label}.{hint}"
 
+    # ------------------------------------------------------ memory between runs
+
+    def _summary_of(self, run: SwarmRun) -> str:
+        """A short account of a run for the next master: goal, outcome, tasks, final report."""
+        done = [t for t in sorted(run.tasks.values(), key=lambda t: t.id) if t.status == "done"]
+        open_ = [t for t in sorted(run.tasks.values(), key=lambda t: t.id) if t.status in ("todo", "doing", "blocked")]
+        report = ""
+        for item in reversed(run.round_summaries):
+            if str(item.get("summary", "")).startswith("FINAL: "):
+                report = str(item["summary"])[7:]
+                break
+        said = [m for m in run.messages if m.get("from") == "HUMAN"][-4:]
+        lines = [f"Mission: {run.goal}", f"Outcome: {'finished' if run.status == 'done' else 'stopped before finishing'} after round {max(1, run.round)}."]
+        if done:
+            lines.append("Done: " + "; ".join(f"#{t.id} {t.title} ({t.owner})" for t in done[:15]))
+        if open_:
+            lines.append("Left open: " + "; ".join(f"#{t.id} {t.title} [{t.status}]" for t in open_[:10]))
+        if said:
+            lines.append("The human said: " + " | ".join(str(m.get("text", ""))[:200] for m in said))
+        if report:
+            lines.append("Final report: " + report[:1500])
+        return "\n".join(lines)[:3500]
+
+    def _save_last_run(self, run: SwarmRun) -> None:
+        try:
+            folder = run.zani_dir()
+            folder.mkdir(parents=True, exist_ok=True)
+            data = {"at": _now(), "run": run.id, "status": run.status, "summary": self._summary_of(run)}
+            tmp = folder / "last_run.json.tmp"
+            tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+            os.replace(tmp, folder / "last_run.json")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _load_last_run(cwd: str) -> str:
+        try:
+            data = json.loads((Path(cwd) / ".zani" / "swarm" / "last_run.json").read_text(encoding="utf-8"))
+            return str(data.get("summary") or "")[:3500]
+        except (OSError, ValueError):
+            return ""
+
+    def continue_run(self, workspace_id: str, text: str) -> None:
+        """The human follows up on a finished run: same agents (they remember), next round."""
+        text = (text or "").strip()
+        if not text:
+            raise SwarmError("Write a message.")
+        with self.lock:
+            run = self.runs.get(workspace_id)
+            if run is None:
+                raise SwarmError("There is no finished run here to continue. Start a new mission.")
+            master = run.master()
+            if master is None or master.status in ("exited", "offline"):
+                raise SwarmError("The last run's agents are closed. Start a new mission; the master gets a summary of the last one.")
+            if run.status not in ("done", "stopped"):
+                raise SwarmError("The run is still going; just send your message.")
+            run.status = "planning"
+            run.finished_at = None
+            run.round = max(1, run.round) + 1
+            run.messages.append(
+                {"id": len(run.messages) + 1, "at": _now(), "from": "HUMAN", "to": master.callsign, "to_list": [master.callsign], "text": text[:2000]}
+            )
+            self._event(run, "message", "HUMAN", f"THE HUMAN (follow-up after the finished mission) → {master.callsign}: {text[:1500]}", [master.callsign])
+            self._event(run, "round", "ZANI", f"Round {run.round} starts: the human followed up. Same team, same project.")
+            self._queue_nudge(
+                run,
+                master.callsign,
+                f"the human followed up after the finished mission. Round {run.round}: read it (situation), answer with post to='human', then plan() the next round",
+            )
+            for other in run.members.values():
+                if other is not master:
+                    self._queue_nudge(run, other.callsign, f"round {run.round} is starting; wait for your next task from {master.callsign}")
+            self._activity(run, "HUMAN", "post", f"follow-up → {master.callsign}: {text[:140]}")
+            self._persist(run, {"kind": "continue", "round": run.round, "text": text})
+            self._write_discussion(run)
+        self._fx(run, {"kind": "message", "by": "HUMAN", "to": master.callsign, "text": text[:400]})
+        self._fx(run, {"kind": "continue", "round": run.round})
+        self._dirty(run)
+
     def human_post(self, workspace_id: str, to: str, text: str) -> None:
         """The human types into the swarm from the Theme 4 UI."""
         text = (text or "").strip()
@@ -986,11 +1190,22 @@ class SwarmHub:
             )
             self._event(run, "message", "HUMAN", f"THE HUMAN → {label}: {text[:600]}", None if targets == ["*"] else targets)
             for callsign in (targets if targets != ["*"] else [m.callsign for m in run.members.values()]):
-                self._queue_nudge(run, callsign, "message from the human")
+                self._queue_nudge(run, callsign, "message from the human (answer it with post, to='human')")
             self._activity(run, "HUMAN", "post", f"→ {label}: {text[:140]}")
             self._persist(run, {"kind": "post", "from": "HUMAN", "to": label, "text": text})
         self._fx(run, {"kind": "message", "by": "HUMAN", "to": label, "text": text[:400]})
         self._dirty(run)
+
+    def _post_human(self, run: SwarmRun, member: Member, text: str) -> str:
+        """A reply to the person watching: shown under the swarm's orb. Called with the lock held."""
+        run.messages.append(
+            {"id": len(run.messages) + 1, "at": _now(), "from": member.callsign, "to": "HUMAN", "to_list": [], "text": text[:2000]}
+        )
+        self._activity(run, member.callsign, "post", f"→ you: {text[:140]}")
+        self._persist(run, {"kind": "post", "from": member.callsign, "to": "HUMAN", "text": text[:2000]})
+        self._fx(run, {"kind": "message", "by": member.callsign, "to": "HUMAN", "text": text[:400]})
+        self._dirty(run)
+        return "✓ shown to the human." + self.heads_up(run, member)
 
     def _targets(self, run: SwarmRun, member: Member, to: str) -> list[str]:
         raw = (to or "all").strip()
@@ -1061,6 +1276,7 @@ class SwarmHub:
                 raise SwarmError(f"There is no task #{task_id}.")
             if task.owner != member.callsign and member.role != MASTER:
                 raise SwarmError(f"Task #{task.id} belongs to {task.owner}.")
+            ready_before = run.ready_ids()
             task.status = status
             task.summary = summary[:1200]
             task.updated_at = _now()
@@ -1070,11 +1286,14 @@ class SwarmHub:
             if master and master is not member:
                 self._queue_nudge(run, master.callsign, f"{member.callsign} {label} #{task.id}")
             # Tell owners of tasks that were waiting on this one.
+            announced: set[int] = set()
             if status == "done":
                 for other in run.tasks.values():
                     if task.id in other.depends_on and other.status in ACTIVE and not run.waiting_on(other):
                         self._event(run, "unblocked", "ZANI", f"#{other.id} {other.title} is unblocked (#{task.id} is done)", [other.owner])
                         self._queue_nudge(run, other.owner, f"#{other.id} is unblocked")
+                        announced.add(other.id)
+            self._announce_turns(run, ready_before, announced)
             if member.focus:
                 member.focus["action"] = "done"
             self._activity(run, member.callsign, "done", f"{status} #{task.id}: {summary[:140]}")
@@ -1139,7 +1358,11 @@ class SwarmHub:
             f"NEW TASK #{task.id} for you: {task.title} — why: {task.why}",
             [owner.callsign],
         )
-        self._queue_nudge(run, owner.callsign, f"new task #{task.id}")
+        turn = run.turn_ahead(task)
+        if turn is not None:
+            self._queue_nudge(run, owner.callsign, f"new task #{task.id} (queued: vertical mode, it starts after #{turn}; wait for the 'your turn' ping)")
+        else:
+            self._queue_nudge(run, owner.callsign, f"new task #{task.id}")
         self._activity(run, member.callsign, "assign", f"#{task.id} → {owner.callsign}: {task.title}")
         self._fx(run, {"kind": "assign", "by": member.callsign, "to": owner.callsign, "task": task.id, "title": task.title, "files": files})
         return task
@@ -1282,7 +1505,12 @@ class SwarmHub:
                     self._queue_nudge(run, other.callsign, "the mission is complete — stop and stay idle")
             self._activity(run, member.callsign, "finish", "mission complete")
             self._persist(run, {"kind": "finish", "summary": summary})
+            # The final report lands in the human's chat, whole.
+            run.messages.append(
+                {"id": len(run.messages) + 1, "at": _now(), "from": member.callsign, "to": "HUMAN", "to_list": [], "text": summary.strip()[:6000], "kind": "report"}
+            )
             self._write_discussion(run)
+            self._save_last_run(run)
         self._fx(run, {"kind": "finish"})
         self._dirty(run)
         return "✓ mission marked complete. The human sees the result now."
@@ -1446,12 +1674,15 @@ class SwarmHub:
                     "round": run.round,
                     "cwd": run.cwd,
                     "check_command": run.check_command,
+                    "auto_approve": run.auto_approve,
+                    "mode": run.mode,
                     "created_at": run.created_at,
                     "finished_at": run.finished_at,
                     "total_edits": run.total_edits,
                     "tasks_done": done,
                     "tasks_total": len(counted),
                     "discussion_path": str(run.discussion_path()),
+                    "has_previous": bool(run.previous),
                 },
                 "members": [m.public() for m in sorted(run.members.values(), key=lambda m: m.pane_index)],
                 "tasks": tasks,
@@ -1481,49 +1712,78 @@ class SwarmHub:
             return {"path": rel, "text": "", "exists": False, "version": 0}
         if full.stat().st_size > MAX_FILE_BYTES:
             return {"path": rel, "text": "", "exists": True, "too_large": True, "version": self._version(run, rel)}
-        text = full.read_text(encoding="utf-8", errors="replace")
+        raw = full.read_bytes()
+        if _is_binary(raw):
+            return {"path": rel, "text": "", "exists": True, "binary": True, "version": self._version(run, rel)}
+        text = raw.decode("utf-8", errors="replace")
         return {"path": rel, "text": text, "exists": True, "version": self._version(run, rel)}
 
 
+def _is_binary(raw: bytes) -> bool:
+    """Images and other non-text files: a NUL byte, or not valid UTF-8 near the start."""
+    head = raw[:8192]
+    if b"\x00" in head:
+        return True
+    try:
+        head.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        return exc.start < len(head) - 4  # a cut multi-byte char at the end is fine
+    return False
+
+
 def _changed_range(before: str, after: str) -> tuple[int, int]:
+    """The block of `after` lines that differs from `before`: one prefix/suffix scan.
+
+    Linear on purpose. It runs for every file an agent writes and a full diff
+    (difflib) can take seconds on big files with many repeated lines, which froze
+    the whole swarm.
+    """
     a = before.splitlines()
     b = after.splitlines()
     if not a:
         return 1, max(1, len(b))
-    matcher = difflib.SequenceMatcher(a=a, b=b, autojunk=False)
-    first = None
-    last = None
-    for tag, _i1, _i2, j1, j2 in matcher.get_opcodes():
-        if tag == "equal":
-            continue
-        start = j1 + 1
-        end = max(j1 + 1, j2)
-        first = start if first is None else min(first, start)
-        last = end if last is None else max(last, end)
-    if first is None:
+    top = 0
+    limit = min(len(a), len(b))
+    while top < limit and a[top] == b[top]:
+        top += 1
+    if top == len(a) == len(b):
         return 1, 1
-    return first, max(first, last or first)
+    tail = 0
+    while tail < limit - top and a[len(a) - 1 - tail] == b[len(b) - 1 - tail]:
+        tail += 1
+    start = top + 1
+    end = max(start, len(b) - tail)
+    return start, end
 
 
 def _run_shell(command: str, cwd: str, timeout: int) -> tuple[bool, str, int]:
+    """Run a command for an agent: no stdin (nothing can wait for input), output capped,
+    and on timeout the whole process group dies, not just the shell."""
     try:
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             ["/bin/sh", "-lc", command],
             cwd=cwd,
-            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            timeout=timeout,
+            errors="replace",
             start_new_session=True,
         )
-        output = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
-        return proc.returncode == 0, output.strip(), proc.returncode
-    except subprocess.TimeoutExpired as exc:
-        out = (exc.stdout or b"")
-        if isinstance(out, bytes):
-            out = out.decode("utf-8", errors="replace")
-        return False, f"{out}\n[timed out after {timeout}s]", 124
     except OSError as exc:
         return False, str(exc), 127
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            proc.kill()
+        out, _ = proc.communicate()
+        out = (out or "")[-60_000:]
+        return False, f"{out}\n[timed out after {timeout}s; the command and everything it started were stopped]", 124
+    out = (out or "")[-60_000:]
+    return proc.returncode == 0, out.strip(), proc.returncode
 
 
 def list_project_files(cwd: str) -> list[str]:

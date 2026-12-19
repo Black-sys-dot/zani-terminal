@@ -32,6 +32,8 @@ export type Workspace = {
   cwd: string;
   panes: string[];
   pane_cwds: string[];
+  /** Model each pane's agent starts on ("" = the CLI's default). */
+  pane_models?: string[];
   created_at: number;
   icon: string;
   logo_path: string;
@@ -199,6 +201,9 @@ export type SwarmMember = {
   edits: number;
   kicked_off: boolean;
   pending_nudges: number;
+  model?: string;
+  /** A model switch asked for mid-run, applied once the agent is between steps. */
+  pending_model?: string | null;
 };
 
 export type SwarmTask = {
@@ -227,6 +232,9 @@ export type SwarmSnapshot = {
     round: number;
     cwd: string;
     check_command: string;
+    auto_approve?: boolean;
+    /** horizontal: everyone at once. vertical: one task at a time. */
+    mode?: SwarmMode;
     created_at: number;
     finished_at: number | null;
     total_edits: number;
@@ -238,7 +246,7 @@ export type SwarmSnapshot = {
   tasks: SwarmTask[];
   decisions: { id: number; text: string; by: string; approved: boolean; at: number }[];
   notes: { at: number; by: string; kind: "note" | "decision" | "gotcha"; text: string; round: number }[];
-  messages: { id: number; at: number; from: string; to: string; text: string }[];
+  messages: { id: number; at: number; from: string; to: string; text: string; kind?: string }[];
   activity: { at: number; by: string; tool: string; summary: string; path: string }[];
   checks: { round: number; command: string; ok: boolean; code: number; output: string; at: number }[];
   files: Record<string, { version: number; last_by: string; at: number; edits: number }>;
@@ -246,7 +254,9 @@ export type SwarmSnapshot = {
 };
 
 export type SwarmFx = {
-  kind: "edit" | "focus" | "run" | "note" | "message" | "done" | "assign" | "check" | "finish";
+  kind: "edit" | "focus" | "run" | "note" | "message" | "done" | "assign" | "check" | "finish" | "restart" | "model";
+  pane?: number;
+  model?: string;
   by?: string;
   path?: string;
   line?: number;
@@ -267,18 +277,43 @@ export type SwarmFx = {
   at: number;
 };
 
-export type SwarmFile = { path: string; text: string; exists: boolean; version: number; too_large?: boolean };
+export type SwarmFile = { path: string; text: string; exists: boolean; version: number; too_large?: boolean; binary?: boolean };
+
+export type SwarmMode = "horizontal" | "vertical";
+
+export type ModelChoice = { id: string; label: string; default: boolean };
+export type ModelList = { kind: string; models: ModelChoice[]; note: string };
+export type RosterPane = { agent_id: string; cwd: string; model: string };
 
 export const swarmApi = {
+  models: (agentId: string, refresh = false) =>
+    request<ModelList>(`/api/swarm/models/${encodeURIComponent(agentId)}${refresh ? "?refresh=true" : ""}`),
+  setModel: (workspaceId: string, pane: number, model: string) =>
+    request<{ applied: "saved" | "same" | "queued"; model: string; workspace: Workspace }>(
+      `/api/swarm/${encodeURIComponent(workspaceId)}/model`,
+      jsonInit("POST", { pane, model }),
+    ),
+  setRoster: (workspaceId: string, panes: RosterPane[]) =>
+    request<{ workspace: Workspace }>(
+      `/api/swarm/${encodeURIComponent(workspaceId)}/roster`,
+      jsonInit("PUT", { panes }),
+    ),
   state: (workspaceId: string) =>
     request<{ snapshot: SwarmSnapshot | null }>(`/api/swarm/${encodeURIComponent(workspaceId)}`),
-  start: (workspaceId: string, goal: string, master_pane: number, check_command: string) =>
+  start: (workspaceId: string, goal: string, master_pane: number, check_command: string, auto_approve: boolean, mode: SwarmMode) =>
     request<{ snapshot: SwarmSnapshot }>(
       `/api/swarm/${encodeURIComponent(workspaceId)}/start`,
-      jsonInit("POST", { goal, master_pane, check_command }),
+      jsonInit("POST", { goal, master_pane, check_command, auto_approve, mode }),
+    ),
+  setMode: (workspaceId: string, mode: SwarmMode) =>
+    request<{ live: boolean; mode: SwarmMode }>(
+      `/api/swarm/${encodeURIComponent(workspaceId)}/mode`,
+      jsonInit("POST", { mode }),
     ),
   stop: (workspaceId: string) =>
     command(`/api/swarm/${encodeURIComponent(workspaceId)}/stop`, { method: "POST" }),
+  continueRun: (workspaceId: string, text: string) =>
+    command(`/api/swarm/${encodeURIComponent(workspaceId)}/continue`, jsonInit("POST", { to: "master", text })),
   say: (workspaceId: string, to: string, text: string) =>
     command(`/api/swarm/${encodeURIComponent(workspaceId)}/say`, jsonInit("POST", { to, text })),
   tree: (workspaceId: string) =>

@@ -112,8 +112,25 @@ other themes, Swarm adds backend behaviour, in `core/swarm/`:
   Claude Code gets `--mcp-config` (inline, nothing written to its settings),
   every zani tool except `run` pre-allowed, a system-prompt brief and the
   kickoff as its initial prompt. Codex gets `-c mcp_servers.zani.url=…` and the
-  kickoff prompt. Other CLIs join unlinked: their kickoff is typed in, and they
-  follow `discussion.md`.
+  kickoff prompt. Antigravity (`agy`) only reads MCP servers from its user-wide
+  `~/.gemini/config/mcp_config.json`, so launching one adds a `zani-swarm`
+  entry there (other entries are kept; the entry's `description` says it is
+  only for Zani Swarm mode, not Antigravity's own swarm feature). The entry
+  starts `bridge.py` (packaged: `zani-backend --swarm-bridge`), a stdio bridge
+  that forwards to the agent's own endpoint from `ZANI_SWARM_MCP_URL`, which
+  only Zani-launched agents have; anywhere else it offers no tools. Antigravity
+  also gets `--settings` pre-allowing the swarm tools except `run`, and `-i`
+  with the kickoff. Grok (also installed as `cursor-agent`; detected by the
+  binary living under `~/.grok`) gets the same bridge as a marked
+  `# >>> zani-swarm` block at the end of `~/.grok/config.toml` (only that block
+  is ever rewritten), plus `--rules` with the brief, `--allow
+  MCPTool(zani-swarm__…)` for every tool except `run`, and the kickoff as its
+  initial prompt. Command Code (`cmd`) gets the same bridge in
+  `~/.commandcode/mcp.json` (it starts MCP servers with the agent's full
+  environment) and the kickoff as its initial message; it has no per-launch
+  allow flag, so each swarm tool asks once ("allow always" sticks). Other CLIs
+  join unlinked: their kickoff is typed in, and
+  they follow `discussion.md`.
 - **Delivery** (`delivery.py`): types short `[zani] …` nudges (new task, message,
   new round) into an agent's terminal only when it has been quiet for 4 s and
   its screen is not showing a question (trust dialogs, approvals: detected with
@@ -133,8 +150,7 @@ a status pill (agents, round, tasks, edits, building / checking / fixing /
 done), Terminals toggle (Ctrl+Shift+B), Showtime (3D tilt, panels hidden) and
 End run.
 
-Not done yet: links for CLIs other than Claude Code and Codex (a stdio bridge
-plus each CLI's `mcp add`), per-round git checkpoints, recording Showtime to
+Not done yet: links for other CLIs (for example Cursor's own `cursor-agent`), per-round git checkpoints, recording Showtime to
 video, and more than 8 panes per workspace.
 
 ### Zani Companion (parked)
