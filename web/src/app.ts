@@ -1,10 +1,11 @@
-import { api, type Agent, type Session, type Settings, type Workspace, type WorkspaceFolder } from "./api";
+import { api, swarmApi, type Agent, type Session, type Settings, type Workspace, type WorkspaceFolder } from "./api";
 import { AgentList } from "./components/agent-list";
 import { fillWorkspaceAvatar } from "./components/avatar";
 import { CommandPalette, type PaletteItem } from "./components/command-palette";
 import { FormDialog } from "./components/dialog";
 import { GuildRail } from "./components/guild-rail";
 import { Frequency } from "./components/frequency";
+import { Swarm } from "./components/swarm";
 import { FrequencyWaves } from "./frequency-waves";
 import {
   MissionControl,
@@ -322,6 +323,7 @@ class HarnessApp {
   private readonly mission: MissionControl;
   private readonly frequency: Frequency;
   private readonly waves: FrequencyWaves;
+  private readonly swarm: Swarm;
   /** Mission Control: board (true) or a workspace's terminals (false). */
   private boardOpen = true;
   /** Frequency: the station currently in the speaker. */
@@ -555,12 +557,24 @@ class HarnessApp {
       onAlert: () => this.waves.alert(),
     });
     this.waves.setMeterSink((value) => this.frequency.setVu(value));
+    this.swarm = new Swarm({
+      onSelectWorkspace: (id) => this.openWorkspace(id),
+      onLaunch: (id, goal, masterPane, check) => this.launchSwarm(id, goal, masterPane, check),
+      onStop: (id) => void this.endSwarm(id),
+      onTerminals: () => this.refitActiveTerminals(),
+      onOpenAgent: (id, index) => this.openSwarmAgent(id, index),
+      onNewWorkspace: () => void this.openWorkspaceDialog(),
+      onPalette: () => this.openCommandPalette(),
+      onSettings: () => this.openSettings(),
+    });
     const main = must<HTMLElement>(root, ".main");
     main.prepend(this.mission.bar);
     this.stage.after(this.mission.board);
     this.mission.bar.after(this.mission.dock);
     main.prepend(this.frequency.face);
     this.stage.after(this.frequency.ticker);
+    main.prepend(this.swarm.bar);
+    this.stage.after(this.swarm.view);
     document.body.append(
       this.agentDialog.element,
       this.cwdDialog.element,
@@ -608,6 +622,7 @@ class HarnessApp {
       zen: () => this.toggleZenMode(),
       board: () => {
         if (this.isMission()) this.setBoardOpen(!this.boardOpen);
+        if (this.isSwarm()) this.swarm.setTerminals(!this.swarm.terminals);
       },
       find: () => {
         if (!this.isMission() || !this.boardOpen) return false;
@@ -1058,6 +1073,12 @@ class HarnessApp {
     }
     if (active) this.renderWorkspaceBar(state);
     this.scheduleMission();
+    this.swarm.setContext({
+      workspaces: state.workspaces,
+      activeWorkspaceId: state.activeWorkspaceId,
+      agents: state.agents,
+      running,
+    });
   }
 
   private renderWorkspaceBar(state: State): void {
@@ -2288,9 +2309,71 @@ class HarnessApp {
     return this.prefs.uiTheme === "frequency";
   }
 
+  private isSwarm(): boolean {
+    return this.prefs.uiTheme === "swarm";
+  }
+
+  // ------------------------------------------------------------- Swarm theme
+
+  /** Start a swarm run, then (re)launch every pane so each agent joins it. */
+  private async launchSwarm(workspaceId: string, goal: string, masterPane: number, check: string): Promise<boolean> {
+    const workspace = this.store.get().workspaces.find((item) => item.id === workspaceId);
+    if (!workspace) return false;
+    try {
+      await swarmApi.start(workspaceId, goal, masterPane, check);
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+      return false;
+    }
+    this.stopWorkspace(workspace);
+    // Give the backend a moment to end the old sessions before relaunching.
+    await new Promise((resolve) => window.setTimeout(resolve, 400));
+    await this.startWorkspace(workspace);
+    this.toaster.show(`Swarm launched: ${workspace.slots} agents`, "success");
+    return true;
+  }
+
+  private async endSwarm(workspaceId: string): Promise<void> {
+    const workspace = this.store.get().workspaces.find((item) => item.id === workspaceId);
+    if (!workspace) return;
+    this.confirmDialog.setCopy(
+      `End the swarm in "${workspace.name}"?`,
+      "Its agents are stopped. The run log and discussion.md are kept in the project's .zani/swarm folder.",
+      "End run",
+    );
+    if (!(await this.confirmDialog.ask())) return;
+    try {
+      await swarmApi.stop(workspaceId);
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+      return;
+    }
+    this.stopWorkspace(workspace);
+    this.swarm.setTerminals(false);
+  }
+
+  private openSwarmAgent(workspaceId: string, index: number): void {
+    this.openWorkspace(workspaceId);
+    const runtime = this.workspaceViews.get(workspaceId);
+    if (!runtime) return;
+    this.swarm.setTerminals(true);
+    if (runtime.panes.length > 1 && runtime.maximizedPane !== index) this.toggleMaximizePane(runtime, index);
+    requestAnimationFrame(() => requestAnimationFrame(() => runtime.panes[index]?.terminal?.show(true)));
+  }
+
+  private refitActiveTerminals(): void {
+    requestAnimationFrame(() => {
+      const active = this.activeWorkspace();
+      const runtime = active ? this.workspaceViews.get(active.id) : undefined;
+      for (const pane of runtime?.panes ?? []) pane.terminal?.refresh();
+    });
+  }
+
   /** Apply the current UI theme's layout state (called on boot and on change). */
   private syncUiTheme(): void {
-    const overview = this.isMission() || this.isFrequency();
+    const overview = this.isMission() || this.isFrequency() || this.isSwarm();
+    this.swarm.setVisible(this.isSwarm());
+    if (!this.isSwarm()) document.body.classList.remove("sw-terminals");
     document.body.classList.toggle("mc-board-open", this.isMission() && this.boardOpen);
     if (!this.isFrequency()) {
       for (const runtime of this.workspaceViews.values()) {

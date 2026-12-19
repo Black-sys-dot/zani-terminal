@@ -16,6 +16,7 @@ session handling or the backend.
 | **Classic** | Shipped | The original Discord-style layout: workspace rail, channel drawer, terminal grid. Kept as-is. |
 | **Mission Control** | Shipped (first version) | Every agent is a live card on a board; click one to open its terminal full-size. |
 | **Frequency** | Shipped (first version, v2) | A radio receiver: one terminal in the speaker, every other agent a station on the dial. |
+| **Swarm** (Theme 4) | First version, v2 only | Many agents, one codebase, live: a master plans and assigns, children build at once over the `zani` MCP server, shown as a split code editor with live cursors. |
 | **Zani Companion** | Parked | Built around the Zani character art. The café direction was dropped. |
 | **Retro OS** | Parked for later | 90s desktop with draggable agent windows. |
 
@@ -85,6 +86,56 @@ today).
 - The face is built from real radio and music-gear parts that each show something true. The **tuning scale** is printed 88–108 MHz with a needle on the tuned station's actual frequency; it sweeps along the scale with the digits when you change station. The **loudness gauge** is a flat needle gauge in the UI's own colours, driven by the music playing on the laptop (averaged power with needle ballistics; 0 VU is the song's own recent average plus 3 dB, so it uses its full range at any player volume and the red zone means a louder-than-usual passage). Statuses use radio words: On air, Calling you, Standing by, Warming up, Signed off, No carrier.
 - The logo mark is the theme's own motif: a tapered parent wave and its child in a lens.
 - Zen mode hides the dial and the wire. The carriers stay visible whenever Frequency is the layout.
+
+### Swarm (Theme 4, v2)
+
+Reference for the feel: the "31 AI agents. One website. Live." reel. Unlike the
+other themes, Swarm adds backend behaviour, in `core/swarm/`:
+
+- **Hub** (`hub.py`): one live run per workspace. Members (one per pane: the
+  master is `LEAD`, children get call signs like `CLD-1`, `CDX-2`), the task
+  board, rounds, decisions, notes, messages and an activity feed. A run writes
+  `<project>/.zani/swarm/discussion.md` (shared memory every agent reads; the
+  folder has its own `.gitignore`), `runs/<run>.jsonl` (replay log) and
+  `archive/` (earlier discussions).
+- **MCP server** (`mcp_server.py`): the `zani` server, mounted on the backend at
+  `/swarm-mcp/<token>/mcp`. The token identifies the agent, so tools never ask
+  who is calling. Its server instructions explain the environment (several
+  agents, one codebase, a human watching, rounds, the master). Tools for
+  everyone: `situation`, `open`, `edit`, `write`, `run`, `note`, `post`,
+  `check_file`, `focus`, `done`, `activity`. Master only: `plan`, `assign`,
+  `reassign`, `broadcast`, `overview`, `round_done`, `finish`. Every reply ends
+  with what changed since the agent's last call. Tasks must have `why`,
+  `done_when` and owned files; one owner per file per round. The master cannot
+  edit code through the swarm while it has children.
+- **Launch** (`launch.py`): when a pane of a workspace with a live run starts,
+  Claude Code gets `--mcp-config` (inline, nothing written to its settings),
+  every zani tool except `run` pre-allowed, a system-prompt brief and the
+  kickoff as its initial prompt. Codex gets `-c mcp_servers.zani.url=…` and the
+  kickoff prompt. Other CLIs join unlinked: their kickoff is typed in, and they
+  follow `discussion.md`.
+- **Delivery** (`delivery.py`): types short `[zani] …` nudges (new task, message,
+  new round) into an agent's terminal only when it has been quiet for 4 s and
+  its screen is not showing a question (trust dialogs, approvals: detected with
+  spaces removed, because Claude Code draws spaces as cursor moves).
+- **Watcher** (`watcher.py`): watches the project folder, so edits made with an
+  agent's own tools still move its cursor and are credited (owner of the file
+  this round, else whoever last focused it).
+
+UI (`web/src/components/swarm.ts`): workspace tabs and the reel headline on top;
+when no run is live, a launch card (pick the master, the mission, an optional
+check command such as `npm run build`; launching restarts the panes so they
+join). While live: project tree with agent dots and owners, split editor tiles
+(1, 2, 3, 4, 6 or 8; one per file being worked on, newest kept in place) with
+each agent's cursor at its line, typing reveal and wireframe boxes on changed
+lines, team cards (click to open that agent's terminal), Board / Talk / Feed,
+a status pill (agents, round, tasks, edits, building / checking / fixing /
+done), Terminals toggle (Ctrl+Shift+B), Showtime (3D tilt, panels hidden) and
+End run.
+
+Not done yet: links for CLIs other than Claude Code and Codex (a stdio bridge
+plus each CLI's `mcp add`), per-round git checkpoints, recording Showtime to
+video, and more than 8 panes per workspace.
 
 ### Zani Companion (parked)
 - The art in `assets/` (`zani_soul_hero`, `zani_backdrop`, `zani_frame`,

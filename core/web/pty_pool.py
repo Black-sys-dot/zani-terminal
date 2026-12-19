@@ -82,6 +82,9 @@ class PtySession:
         self._rows = 24
         self._query_tail = b""
         self._last_cell_reply = 0.0
+        # Swarm delivery reads these to type into an agent only while it is quiet.
+        self.last_output_at = time.time()
+        self._tail = bytearray()
         self._cond = threading.Condition()
         self._lock = threading.Lock()
         self._thread = threading.Thread(
@@ -220,8 +223,18 @@ class PtySession:
         except OSError:
             pass
 
-    def _push(self, chunk: bytes) -> None:
+    def tail_text(self, limit: int = 4096) -> str:
+        """Last bytes the agent printed, decoded loosely (for prompt detection)."""
         with self._cond:
+            data = bytes(self._tail[-limit:])
+        return data.decode("utf-8", errors="replace")
+
+    def _push(self, chunk: bytes) -> None:
+        self.last_output_at = time.time()
+        with self._cond:
+            self._tail.extend(chunk)
+            if len(self._tail) > 16384:
+                del self._tail[:-8192]
             self._chunks.append(chunk)
             self._buffered += len(chunk)
             while self._buffered > _MAX_BUFFER and self._chunks:
@@ -315,6 +328,8 @@ class PtyPool:
         cwd: str,
         workspace_id: str = "",
         pane_index: int | None = None,
+        extra_env: dict[str, str] | None = None,
+        command_suffix: str = "",
     ) -> PtySession:
         cwd = os.path.abspath(cwd)
         if not os.path.isdir(cwd):
@@ -322,6 +337,8 @@ class PtyPool:
         shell_cmd = resolve_command(command)
         if not shell_cmd:
             raise OSError("Agent command is empty")
+        if command_suffix:
+            shell_cmd = f"{shell_cmd} {command_suffix}"
 
         # Run the full shell line (no exec) so compounds, pipes, and quotes work.
         # cwd is applied by Popen and again inside the shell so a login profile
@@ -333,6 +350,8 @@ class PtyPool:
         env["ZANI_PROJECT"] = cwd
         env.pop("COLUMNS", None)
         env.pop("LINES", None)
+        if extra_env:
+            env.update(extra_env)
 
         master, slave = pty.openpty()
         try:

@@ -31,7 +31,7 @@ export type DensityMode = "compact" | "balanced" | "spacious";
  * palettes, dark/light, density and font size apply on top of every UI theme.
  * See docs/ui-themes.md for the roadmap and how to add one.
  */
-export type UIThemeId = "classic" | "mission-control" | "frequency";
+export type UIThemeId = "classic" | "mission-control" | "frequency" | "swarm";
 
 export type UIThemeSpec = {
   id: UIThemeId;
@@ -62,6 +62,13 @@ export const UI_THEMES: readonly UIThemeSpec[] = [
     tagline: "Tune one agent. Hear the rest.",
     description: "A radio receiver. One terminal fills the speaker. Every other agent is a station on the dial, and a ticker carries what you are not hearing.",
     highlights: ["One station in the speaker", "Dial across every agent", "Wire ticker"],
+  },
+  {
+    id: "swarm",
+    name: "Swarm",
+    tagline: "Many agents. One codebase. Live.",
+    description: "Launch a whole workspace as one swarm: a master plans and hands out tasks with a reason, every other agent builds at the same time through the zani MCP tools, and you watch it happen in a split code editor with every agent's cursor live.",
+    highlights: ["Master + children over MCP", "Split editor with live cursors", "Board, talk & discussion.md"],
   },
 ];
 

@@ -14,11 +14,16 @@ from fastapi.staticfiles import StaticFiles
 
 from core.platform.agents_store import migrate_external_logos
 from core.web.pty_pool import PtyPool
+from core.swarm.delivery import delivery_loop
+from core.swarm.hub import get_hub
+from core.swarm.mcp_server import SwarmMcpDispatcher, build_server
+from core.swarm.watcher import SwarmWatchers
 from core.web.routers import (
     agents,
     project as project_router,
     sessions,
     settings,
+    swarm as swarm_router,
     terminal,
     workspaces,
 )
@@ -55,16 +60,27 @@ def create_app(project_path: str | None = None) -> FastAPI:
         # A broken legacy logo must not prevent the harness from starting.
         logging.getLogger("zani.web").exception("Could not migrate agent logos")
     pool = PtyPool()
+    hub = get_hub()
+    swarm_mcp = build_server()
+    swarm_mcp.streamable_http_app()  # creates the session manager the dispatcher uses
+    watchers = SwarmWatchers(hub)
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         reaper = asyncio.create_task(_reap_loop(pool, _session_ttl()))
+        background = [
+            asyncio.create_task(delivery_loop(hub, pool)),
+            asyncio.create_task(watchers.supervise()),
+        ]
         try:
-            yield
+            async with swarm_mcp.session_manager.run():
+                yield
         finally:
-            reaper.cancel()
-            with suppress(asyncio.CancelledError):
-                await reaper
+            for task in [reaper, *background, *(entry[1] for entry in watchers.tasks.values())]:
+                task.cancel()
+            for task in [reaper, *background]:
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
             pool.close_all()
 
     app = FastAPI(title="Zani Harness", version="0.1.0", lifespan=lifespan)
@@ -72,6 +88,7 @@ def create_app(project_path: str | None = None) -> FastAPI:
     app.state.pty_pool = pool
 
     install_cors(app)
+    app.add_middleware(SwarmMcpDispatcher, mcp=swarm_mcp)
 
     @app.get("/api/health")
     def health(request: Request):
@@ -83,6 +100,7 @@ def create_app(project_path: str | None = None) -> FastAPI:
     app.include_router(workspaces.router)
     app.include_router(project_router.router)
     app.include_router(terminal.router)
+    app.include_router(swarm_router.router)
 
     web_dist = _web_dist()
     if web_dist.is_dir():

@@ -177,3 +177,118 @@ export const api = {
   deleteWorkspace: (workspace_id: string) =>
     command(`/api/workspaces/${encodeURIComponent(workspace_id)}`, { method: "DELETE" }),
 };
+
+// ------------------------------------------------------------------ Swarm
+
+export type SwarmMember = {
+  callsign: string;
+  role: "master" | "child";
+  agent_id: string;
+  agent_name: string;
+  command: string;
+  pane_index: number;
+  color: string;
+  linked: boolean;
+  link_kind: string;
+  session_id: string;
+  status: "offline" | "starting" | "online" | "exited";
+  activity: "idle" | "working" | "needs-you";
+  focus: { path: string; line: number; end_line: number; action: string; what: string; at: number } | null;
+  last_call_at: number | null;
+  calls: number;
+  edits: number;
+  kicked_off: boolean;
+  pending_nudges: number;
+};
+
+export type SwarmTask = {
+  id: number;
+  title: string;
+  why: string;
+  done_when: string;
+  owner: string;
+  files: string[];
+  depends_on: number[];
+  round: number;
+  status: "todo" | "doing" | "blocked" | "done" | "failed" | "dropped";
+  summary: string;
+  created_by: string;
+  created_at: number;
+  updated_at: number;
+};
+
+export type SwarmSnapshot = {
+  run: {
+    id: string;
+    workspace_id: string;
+    workspace_name: string;
+    goal: string;
+    status: "planning" | "building" | "checking" | "fixing" | "done" | "stopped";
+    round: number;
+    cwd: string;
+    check_command: string;
+    created_at: number;
+    finished_at: number | null;
+    total_edits: number;
+    tasks_done: number;
+    tasks_total: number;
+    discussion_path: string;
+  };
+  members: SwarmMember[];
+  tasks: SwarmTask[];
+  decisions: { id: number; text: string; by: string; approved: boolean; at: number }[];
+  notes: { at: number; by: string; kind: "note" | "decision" | "gotcha"; text: string; round: number }[];
+  messages: { id: number; at: number; from: string; to: string; text: string }[];
+  activity: { at: number; by: string; tool: string; summary: string; path: string }[];
+  checks: { round: number; command: string; ok: boolean; code: number; output: string; at: number }[];
+  files: Record<string, { version: number; last_by: string; at: number; edits: number }>;
+  rounds: { round: number; summary: string; at: number }[];
+};
+
+export type SwarmFx = {
+  kind: "edit" | "focus" | "run" | "note" | "message" | "done" | "assign" | "check" | "finish";
+  by?: string;
+  path?: string;
+  line?: number;
+  end_line?: number;
+  action?: string;
+  version?: number;
+  snippet?: string;
+  to?: string;
+  text?: string;
+  task?: number;
+  title?: string;
+  files?: string[];
+  state?: string;
+  ok?: boolean | null;
+  command?: string;
+  output?: string;
+  round?: number;
+  at: number;
+};
+
+export type SwarmFile = { path: string; text: string; exists: boolean; version: number; too_large?: boolean };
+
+export const swarmApi = {
+  state: (workspaceId: string) =>
+    request<{ snapshot: SwarmSnapshot | null }>(`/api/swarm/${encodeURIComponent(workspaceId)}`),
+  start: (workspaceId: string, goal: string, master_pane: number, check_command: string) =>
+    request<{ snapshot: SwarmSnapshot }>(
+      `/api/swarm/${encodeURIComponent(workspaceId)}/start`,
+      jsonInit("POST", { goal, master_pane, check_command }),
+    ),
+  stop: (workspaceId: string) =>
+    command(`/api/swarm/${encodeURIComponent(workspaceId)}/stop`, { method: "POST" }),
+  say: (workspaceId: string, to: string, text: string) =>
+    command(`/api/swarm/${encodeURIComponent(workspaceId)}/say`, jsonInit("POST", { to, text })),
+  tree: (workspaceId: string) =>
+    request<{ files: string[] }>(`/api/swarm/${encodeURIComponent(workspaceId)}/tree`),
+  file: (workspaceId: string, path: string) =>
+    request<SwarmFile>(
+      `/api/swarm/${encodeURIComponent(workspaceId)}/file?path=${encodeURIComponent(path)}`,
+    ),
+  socketUrl: (workspaceId: string) => {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${location.host}/ws/swarm/${encodeURIComponent(workspaceId)}`;
+  },
+};
