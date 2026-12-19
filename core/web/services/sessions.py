@@ -8,7 +8,7 @@ from core.platform.agents_store import get_agent, load_settings
 from core.platform.workspaces_store import get_workspace
 from core.web.pty_pool import PtyPool, PtySession
 from core.swarm.hub import get_hub
-from core.swarm.launch import kickoff_text, link_command
+from core.swarm.launch import kickoff_text, link_command, model_flags
 
 
 def _require_dir(value: str) -> str:
@@ -66,10 +66,12 @@ def start_session(
             raise ValueError("Agent does not match the workspace pane")
         base = _require_dir(workspace.cwd) if workspace.cwd else _require_dir(project)
         resolved = _require_dir(pane.cwd) if pane.cwd else base
+        pane_model = getattr(pane, "model", "") or ""
     elif pane_index is not None:
         raise ValueError("pane_index requires workspace_id")
     else:
         resolved = resolve_cwd(project, cwd)
+        pane_model = ""
 
     # A pane of a workspace with a live swarm joins it: MCP link, identity, briefing.
     hub = get_hub()
@@ -78,15 +80,26 @@ def start_session(
     suffix, linked, kind = "", False, ""
     extra_env: dict[str, str] = {}
     if run is not None and member is not None:
+        link_env: dict[str, str] = {}
         if base_url:
-            suffix, linked, kind = link_command(command, base_url, run, member)
+            suffix, linked, kind, link_env = link_command(command, base_url, run, member, resolved)
         extra_env = {
             "ZANI_SWARM": "1",
             "ZANI_SWARM_CALLSIGN": member.callsign,
             "ZANI_SWARM_ROLE": member.role,
+            **link_env,
         }
         # Linked CLIs got the briefing as their initial prompt; others get it typed.
         member.kickoff_text = "" if linked else kickoff_text(run, member, linked)
+
+    if member is not None and member.model:
+        pane_model = member.model
+    # The model goes first: some swarm suffixes end with "-- <briefing>".
+    flags = model_flags(command, pane_model)
+    if flags:
+        suffix = f"{flags} {suffix}".strip()
+    if member is not None:
+        member.model = pane_model
 
     session = pool.start(
         agent_id=agent.id,

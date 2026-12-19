@@ -31,7 +31,14 @@ from core.platform.jsonio import (
 )
 
 WORKSPACES_SCHEMA_VERSION = 2
-VALID_SLOTS = (1, 2, 4, 6, 8)
+# A file holding a workspace that older builds cannot read (a pane count
+# outside LEGACY_SLOTS) is marked 3: older builds then back it up before they
+# rewrite it, instead of silently dropping that workspace.
+WORKSPACES_SCHEMA_EXTENDED = 3
+LEGACY_SLOTS = (1, 2, 4, 6, 8)
+VALID_SLOTS = (1, 2, 4, 6, 8)  # the grid layouts offered when creating a workspace
+MAX_SLOTS = 30  # hard cap on agents in one workspace (Swarm can grow past the grid layouts)
+_MAX_MODEL = 120
 _MAX_NAME = 80
 _MAX_EMBLEM = 32
 BACKUP_LIMIT = 10
@@ -41,6 +48,8 @@ BACKUP_LIMIT = 10
 class WorkspacePane:
     agent_id: str
     cwd: str = ""
+    # Model passed to the agent's CLI at start ("" = the CLI's own default).
+    model: str = ""
 
 
 @dataclass
@@ -75,21 +84,33 @@ def _workspaces_path(root: Path) -> Path:
     return root / ".zani" / "workspaces.json"
 
 
+def _slots_ok(slots: object) -> bool:
+    return isinstance(slots, int) and not isinstance(slots, bool) and 1 <= slots <= MAX_SLOTS
+
+
+def _clean_model(value: object) -> str:
+    model = _text(value)[:_MAX_MODEL]
+    # Passed to a shell as one argument: keep it to a plain model name.
+    return model if all(ch.isalnum() or ch in "-_.:/@[]" for ch in model) else ""
+
+
 def _parse_panes(value: object) -> list[WorkspacePane]:
     if not isinstance(value, list):
         return []
     panes: list[WorkspacePane] = []
     for row in value:
         cwd = ""
+        model = ""
         if isinstance(row, str):
             agent_id = row.strip()
         elif isinstance(row, dict):
             agent_id = _text(row.get("agent_id")) or _text(row.get("id"))
             cwd = _text(row.get("cwd"))
+            model = _clean_model(row.get("model"))
         else:
             continue
         if agent_id:
-            panes.append(WorkspacePane(agent_id=agent_id, cwd=cwd))
+            panes.append(WorkspacePane(agent_id=agent_id, cwd=cwd, model=model))
     return panes
 
 
@@ -100,7 +121,7 @@ def _parse_workspace(row: object) -> Workspace | None:
     if not workspace_id:
         return None
     slots = row.get("slots")
-    if isinstance(slots, bool) or not isinstance(slots, int) or slots not in VALID_SLOTS:
+    if not _slots_ok(slots):
         return None
     panes = _parse_panes(row.get("panes"))
     if len(panes) != slots:
@@ -206,14 +227,15 @@ def _write_workspaces(
         raise ValueError("workspaces.json is unreadable; a backup was created")
     if not (
         isinstance(existing, dict)
-        and existing.get("schema_version") == WORKSPACES_SCHEMA_VERSION
+        and existing.get("schema_version") in (WORKSPACES_SCHEMA_VERSION, WORKSPACES_SCHEMA_EXTENDED)
     ):
         _backup_workspaces(root, "schema-migration")
     payload = dict(existing) if isinstance(existing, dict) else {}
     payload["workspaces"] = [asdict(workspace) for workspace in workspaces]
     if folders is not None:
         payload["folders"] = [asdict(folder) for folder in folders]
-    payload["schema_version"] = WORKSPACES_SCHEMA_VERSION
+    extended = any(workspace.slots not in LEGACY_SLOTS for workspace in workspaces)
+    payload["schema_version"] = WORKSPACES_SCHEMA_EXTENDED if extended else WORKSPACES_SCHEMA_VERSION
     atomic_write_text(
         source,
         json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
@@ -462,7 +484,12 @@ def update_workspace(
                             override = _validate_cwd(raw_override, root)
                     elif index < len(workspace.panes) and workspace.panes[index].cwd:
                         override = workspace.panes[index].cwd
-                    parsed_panes.append(WorkspacePane(agent_id=agent_id, cwd=override))
+                    keep = (
+                        workspace.panes[index].model
+                        if index < len(workspace.panes) and workspace.panes[index].agent_id == agent_id
+                        else ""
+                    )
+                    parsed_panes.append(WorkspacePane(agent_id=agent_id, cwd=override, model=keep))
                 workspace.panes = parsed_panes
                 workspace.slots = target_slots
             else:
@@ -550,3 +577,59 @@ def reorder_workspaces(project_path: str, workspace_ids: list[str]) -> list[Work
                 ordered.append(ws)
         _write_workspaces(root, ordered)
         return ordered
+
+
+def set_workspace_roster(project_path: str, workspace_id: str, panes: list[dict]) -> Workspace:
+    """Replace a workspace's agents in one go: [{agent_id, cwd, model}, ...].
+
+    Used by Swarm, which can hold any number of agents up to MAX_SLOTS; the
+    grid themes lay out whatever count they get.
+    """
+    if not isinstance(panes, list) or not panes:
+        raise ValueError("A workspace needs at least one agent")
+    if len(panes) > MAX_SLOTS:
+        raise ValueError(f"A workspace can hold at most {MAX_SLOTS} agents")
+    root = resolve_project_dir(project_path)
+    known_agents = {agent.id for agent in load_agents(project_path)}
+    parsed: list[WorkspacePane] = []
+    for row in panes:
+        if not isinstance(row, dict):
+            raise ValueError("Each agent must be an object")
+        agent_id = _text(row.get("agent_id"))
+        if agent_id not in known_agents:
+            raise ValueError(f"Unknown agent: {agent_id or '(none)'}")
+        cwd = _text(row.get("cwd"))
+        parsed.append(
+            WorkspacePane(
+                agent_id=agent_id,
+                cwd=_validate_cwd(cwd, root) if cwd else "",
+                model=_clean_model(row.get("model")),
+            )
+        )
+    with project_lock(root):
+        workspaces = _read_workspaces(root)
+        workspace = next((item for item in workspaces if item.id == _text(workspace_id)), None)
+        if workspace is None:
+            raise KeyError(workspace_id)
+        workspace.panes = parsed
+        workspace.slots = len(parsed)
+        _write_workspaces(root, workspaces)
+        return workspace
+
+
+def set_pane_model(project_path: str, workspace_id: str, pane_index: int, model: str) -> Workspace:
+    """Remember the model one pane's agent starts with."""
+    root = resolve_project_dir(project_path)
+    with project_lock(root):
+        workspaces = _read_workspaces(root)
+        workspace = next((item for item in workspaces if item.id == _text(workspace_id)), None)
+        if workspace is None:
+            raise KeyError(workspace_id)
+        if not isinstance(pane_index, int) or not 0 <= pane_index < len(workspace.panes):
+            raise ValueError("Invalid pane index")
+        cleaned = _clean_model(model)
+        if _text(model) and not cleaned:
+            raise ValueError("That model name has characters a model name never has")
+        workspace.panes[pane_index].model = cleaned
+        _write_workspaces(root, workspaces)
+        return workspace

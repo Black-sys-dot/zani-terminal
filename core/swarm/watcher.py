@@ -20,7 +20,12 @@ def _ignored(rel: str) -> bool:
     if any(part in IGNORED_DIRS for part in parts[:-1]):
         return True
     name = parts[-1]
-    return name.endswith((".zani-tmp", ".swp", ".swx", "~", ".pyc")) or name.startswith(".#")
+    # Editors and agent tools save through temp files (todo.js.tmp.1718.1744...): not real files.
+    return (
+        name.endswith((".zani-tmp", ".swp", ".swx", "~", ".pyc", ".tmp"))
+        or ".tmp." in name
+        or name.startswith(".#")
+    )
 
 
 class SwarmWatchers:
@@ -32,16 +37,32 @@ class SwarmWatchers:
         while True:
             await asyncio.sleep(1.0)
             with self.hub.lock:
-                wanted = {ws: run.cwd for ws, run in self.hub.runs.items()}
-            for ws, (cwd, task, stop) in list(self.tasks.items()):
-                if wanted.get(ws) != cwd or task.done():
+                # Keyed by run too: a new run gets a fresh watcher, even in the same folder
+                # (the folder may have been deleted and made again in between).
+                wanted = {ws: f"{run.id}\0{run.cwd}" for ws, run in self.hub.runs.items()}
+            for ws, (key, task, stop) in list(self.tasks.items()):
+                if wanted.get(ws) != key or task.done():
                     stop.set()
                     task.cancel()
                     self.tasks.pop(ws, None)
-            for ws, cwd in wanted.items():
+            for ws, key in wanted.items():
+                cwd = key.split("\0", 1)[1]
                 if ws not in self.tasks and os.path.isdir(cwd):
                     stop = asyncio.Event()
-                    self.tasks[ws] = (cwd, asyncio.create_task(self._watch(ws, cwd, stop)), stop)
+                    self.tasks[ws] = (key, asyncio.create_task(self._watch(ws, cwd, stop)), stop)
+
+    def _apply(self, workspace_id: str, root: Path, changes: list) -> None:
+        for change, path in changes:
+            try:
+                rel = Path(path).resolve().relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if os.path.isdir(path):
+                continue
+            try:
+                self.hub.external_change(workspace_id, rel, change == Change.deleted)
+            except Exception:
+                continue
 
     async def _watch(self, workspace_id: str, cwd: str, stop: asyncio.Event) -> None:
         root = Path(cwd).resolve()
@@ -55,14 +76,8 @@ class SwarmWatchers:
 
         try:
             async for changes in awatch(root, watch_filter=keep, stop_event=stop, debounce=250, step=80):
-                for change, path in changes:
-                    try:
-                        rel = Path(path).resolve().relative_to(root).as_posix()
-                    except ValueError:
-                        continue
-                    if os.path.isdir(path):
-                        continue
-                    await asyncio.to_thread(self.hub.external_change, workspace_id, rel, change == Change.deleted)
+                # One worker-thread call per batch: path checks and reads stay off the event loop.
+                await asyncio.to_thread(self._apply, workspace_id, root, list(changes))
         except (asyncio.CancelledError, FileNotFoundError):
             return
         except Exception:

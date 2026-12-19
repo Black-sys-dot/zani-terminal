@@ -1,11 +1,11 @@
-import { api, swarmApi, type Agent, type Session, type Settings, type Workspace, type WorkspaceFolder } from "./api";
+import { api, swarmApi, type Agent, type Session, type SwarmMode, type Settings, type Workspace, type WorkspaceFolder } from "./api";
 import { AgentList } from "./components/agent-list";
 import { fillWorkspaceAvatar } from "./components/avatar";
 import { CommandPalette, type PaletteItem } from "./components/command-palette";
 import { FormDialog } from "./components/dialog";
 import { GuildRail } from "./components/guild-rail";
 import { Frequency } from "./components/frequency";
-import { Swarm } from "./components/swarm";
+import { Swarm, type AgentConsole } from "./components/swarm";
 import { FrequencyWaves } from "./frequency-waves";
 import {
   MissionControl,
@@ -18,6 +18,7 @@ import { PaneAgentDialog } from "./components/pane-agent-dialog";
 import { SettingsDialog } from "./components/settings-dialog";
 import { Toaster } from "./components/toast";
 import { WorkspaceDialog, type WorkspaceConfig } from "./components/workspace-dialog";
+import { SwarmWorkspaceDialog } from "./components/swarm-workspace-dialog";
 import {
   WorkspaceEditDialog,
   type WorkspaceEditConfig,
@@ -315,6 +316,7 @@ class HarnessApp {
   private readonly cwdDialog: FormDialog;
   private readonly confirmDialog: FormDialog;
   private readonly workspaceDialog: WorkspaceDialog;
+  private readonly swarmWorkspaceDialog = new SwarmWorkspaceDialog();
   private readonly workspaceEditDialog: WorkspaceEditDialog;
   private readonly paneAgentDialog: PaneAgentDialog;
   private readonly settingsDialog: SettingsDialog;
@@ -362,6 +364,7 @@ class HarnessApp {
   private readonly stopAllBtn: HTMLButtonElement;
   private readonly zenBtn: HTMLButtonElement;
   private readonly zenExitBtn: HTMLButtonElement;
+  private swarmMaximized: { workspaceId: string; index: number } | null = null;
   private readonly stage: HTMLElement;
   private readonly emptyState: HTMLElement;
   private readonly heroProject: HTMLElement;
@@ -559,13 +562,23 @@ class HarnessApp {
     this.waves.setMeterSink((value) => this.frequency.setVu(value));
     this.swarm = new Swarm({
       onSelectWorkspace: (id) => this.openWorkspace(id),
-      onLaunch: (id, goal, masterPane, check) => this.launchSwarm(id, goal, masterPane, check),
+      onLaunch: (id, goal, masterPane, check, auto, mode) => this.launchSwarm(id, goal, masterPane, check, auto, mode),
       onStop: (id) => void this.endSwarm(id),
-      onTerminals: () => this.refitActiveTerminals(),
+      onTerminals: (open) => {
+        if (!open) this.restoreSwarmPane();
+        this.refitActiveTerminals();
+      },
       onOpenAgent: (id, index) => this.openSwarmAgent(id, index),
-      onNewWorkspace: () => void this.openWorkspaceDialog(),
+      onNewWorkspace: () => this.openSwarmWorkspaceDialog(),
       onPalette: () => this.openCommandPalette(),
       onSettings: () => this.openSettings(),
+      onExitZen: () => {
+        if (this.prefs.zenMode) this.toggleZenMode();
+      },
+      onWorkspaceChanged: (workspace) => this.adoptWorkspace(workspace),
+      onRestartAgent: (id, index) => void this.restartSwarmAgent(id, index),
+      onEditWorkspace: (id) => this.openSwarmWorkspaceDialog(id),
+      onAgentConsole: (id, index, host) => this.openAgentConsole(id, index, host),
     });
     const main = must<HTMLElement>(root, ".main");
     main.prepend(this.mission.bar);
@@ -1078,6 +1091,7 @@ class HarnessApp {
       activeWorkspaceId: state.activeWorkspaceId,
       agents: state.agents,
       running,
+      maxAgents: this.prefs.swarmMaxAgents,
     });
   }
 
@@ -1283,7 +1297,7 @@ class HarnessApp {
     if (existing) return existing;
 
     const grid = el("div", {
-      class: `workspace-grid grid--${workspace.slots}`,
+      class: `workspace-grid grid--${workspace.slots}${[1, 2, 4, 6, 8].includes(workspace.slots) ? "" : " grid--many"}`,
       attrs: {
         "data-workspace": workspace.id,
         role: "group",
@@ -1309,8 +1323,7 @@ class HarnessApp {
       });
     }
     this.stage.append(grid);
-    const colsCount = workspace.slots <= 1 ? 1 : workspace.slots <= 4 ? 2 : workspace.slots === 6 ? 3 : 4;
-    const rowsCount = workspace.slots <= 2 ? 1 : 2;
+    const [colsCount, rowsCount] = gridShape(workspace.slots);
     const runtime: WorkspaceRuntime = {
       workspace,
       grid,
@@ -1803,19 +1816,22 @@ class HarnessApp {
     await this.startPane(runtime.workspace, index, runtime);
   }
 
-  private async deleteWorkspace(workspace: Workspace): Promise<void> {
-    this.confirmDialog.setCopy(
-      `Delete "${workspace.name}"?`,
-      "This stops its running panes and removes the layout. Agents and logos are kept.",
-      "Delete workspace",
-    );
-    const result = await this.confirmDialog.ask();
-    if (!result) return;
+  private async deleteWorkspace(workspace: Workspace, confirmed = false): Promise<string | null> {
+    if (!confirmed) {
+      this.confirmDialog.setCopy(
+        `Delete "${workspace.name}"?`,
+        "This stops its running panes and removes the layout. Agents and logos are kept.",
+        "Delete workspace",
+      );
+      const result = await this.confirmDialog.ask();
+      if (!result) return "cancelled";
+    }
     try {
+      await swarmApi.stop(workspace.id).catch(() => undefined);
       await api.deleteWorkspace(workspace.id);
     } catch (err) {
       this.toaster.show(messageOf(err), "error");
-      return;
+      return messageOf(err);
     }
 
     const runtime = this.workspaceViews.get(workspace.id);
@@ -1836,6 +1852,122 @@ class HarnessApp {
     if (next) this.openWorkspace(next, { keepBoard: true });
     else this.render(this.store.get());
     this.toaster.show(`Deleted "${workspace.name}"`, "success");
+    return null;
+  }
+
+  /** Swarm theme: create a workspace (no id) or edit/delete one, in the Toybox dialog. */
+  private openSwarmWorkspaceDialog(workspaceId?: string): void {
+    const state = this.store.get();
+    const agents = this.visibleAgents(state.agents).filter((a) => !a.command.startsWith("__"));
+    const workspace = workspaceId ? state.workspaces.find((w) => w.id === workspaceId) : undefined;
+    if (!workspace && !agents.length) {
+      this.toaster.show("Add an agent first.", "info");
+      this.openAddAgent();
+      return;
+    }
+    const active = this.activeWorkspace();
+    const defaultCwd = state.settings.global_cwd
+      ? state.settings.project_path
+      : active?.cwd || this.recentCwds[0] || state.settings.project_path;
+    this.swarmWorkspaceDialog.open({
+      mode: workspace ? "edit" : "create",
+      workspace,
+      agents,
+      defaultName: `Swarm ${state.workspaces.length + 1}`,
+      defaultCwd,
+      maxAgents: this.prefs.swarmMaxAgents,
+      live: Boolean(workspace && this.swarm.isLiveRun(workspace.id)),
+      pickCwd: (current) => this.pickCwd(current),
+      onSave: async (value) => {
+        try {
+          if (workspace) {
+            const patch: { name: string; cwd?: string } = { name: value.name };
+            if (value.cwd !== workspace.cwd) patch.cwd = value.cwd;
+            const updated = await api.updateWorkspace(workspace.id, patch);
+            if (patch.cwd) this.rememberCwd(value.cwd);
+            this.adoptWorkspace(updated);
+            this.toaster.show(`Saved "${updated.name}"`, "success");
+            return null;
+          }
+          let created = await api.createWorkspace({
+            name: value.name,
+            slots: 1,
+            cwd: value.cwd,
+            panes: [value.agentIds[0]],
+            pane_cwds: [""],
+          });
+          if (value.agentIds.length > 1) {
+            const { workspace: full } = await swarmApi.setRoster(
+              created.id,
+              value.agentIds.map((agent_id) => ({ agent_id, cwd: "", model: "" })),
+            );
+            created = full;
+          }
+          this.rememberCwd(value.cwd);
+          const current = this.store.get();
+          // No agents are started here: the swarm starts them when it gets a mission.
+          this.store.set({ workspaces: [...current.workspaces, created], activeWorkspaceId: created.id });
+          this.openWorkspace(created.id);
+          this.toaster.show(`Workspace "${created.name}" created`, "success");
+          return null;
+        } catch (err) {
+          return messageOf(err);
+        }
+      },
+      onDelete: workspace ? () => this.deleteWorkspace(workspace, true) : undefined,
+    });
+  }
+
+  /** Swarm: an agent's own terminal in a small window (see SwarmHandlers.onAgentConsole). */
+  private async openAgentConsole(workspaceId: string, index: number, host: HTMLElement): Promise<AgentConsole | null> {
+    const workspace = this.store.get().workspaces.find((w) => w.id === workspaceId);
+    if (!workspace) return null;
+    const runtime = this.workspaceViews.get(workspaceId);
+    const pane = runtime?.panes[index];
+    const term = pane?.terminal;
+    if (pane && term && pane.session && pane.session.phase !== "ended" && pane.session.phase !== "lost") {
+      // The live agent: borrow its own terminal, then put it back.
+      const view = term.view;
+      host.append(view);
+      term.show(true);
+      return {
+        live: true,
+        close: () => {
+          if (pane.terminal === term) {
+            pane.container.append(view);
+            term.show(false);
+          } else {
+            view.remove();
+          }
+        },
+      };
+    }
+    const agent = this.store.get().agents.find((a) => a.id === workspace.panes[index]);
+    if (!agent) return null;
+    try {
+      // As the workspace's own pane (no run is live, so it does not join one): same folder
+      // and the same model flag the swarm will start it with.
+      const session = await api.startSession(agent.id, undefined, workspace.id, index);
+      const view = new SessionTerminal({ ...session, phase: "connecting" }, agent, {
+        onPhase: () => undefined,
+        onRestart: () => undefined,
+        onToast: (message, kind) => this.toaster.show(message, kind),
+        fontSize: this.prefs.terminalFontSize,
+      });
+      host.append(view.view);
+      view.show(true);
+      view.connect();
+      return {
+        live: false,
+        close: () => {
+          view.dispose();
+          void api.stopSession(session.session_id).catch(() => undefined);
+        },
+      };
+    } catch (err) {
+      this.toaster.show(messageOf(err), "error");
+      return null;
+    }
   }
 
   private openWorkspaceDialog(initialSlots = 4): void {
@@ -2316,11 +2448,18 @@ class HarnessApp {
   // ------------------------------------------------------------- Swarm theme
 
   /** Start a swarm run, then (re)launch every pane so each agent joins it. */
-  private async launchSwarm(workspaceId: string, goal: string, masterPane: number, check: string): Promise<boolean> {
+  private async launchSwarm(
+    workspaceId: string,
+    goal: string,
+    masterPane: number,
+    check: string,
+    autoApprove: boolean,
+    mode: SwarmMode = "horizontal",
+  ): Promise<boolean> {
     const workspace = this.store.get().workspaces.find((item) => item.id === workspaceId);
     if (!workspace) return false;
     try {
-      await swarmApi.start(workspaceId, goal, masterPane, check);
+      await swarmApi.start(workspaceId, goal, masterPane, check, autoApprove, mode);
     } catch (err) {
       this.toaster.show(messageOf(err), "error");
       return false;
@@ -2333,15 +2472,40 @@ class HarnessApp {
     return true;
   }
 
+  /** Take a workspace changed elsewhere (Swarm's agent list or models); rebuild its grid if its panes changed. */
+  private adoptWorkspace(updated: Workspace): void {
+    const state = this.store.get();
+    const previous = state.workspaces.find((item) => item.id === updated.id);
+    const runtime = this.workspaceViews.get(updated.id);
+    const panesChanged = !previous || JSON.stringify(previous.panes) !== JSON.stringify(updated.panes);
+    if (runtime && panesChanged) {
+      // Agents are only added or removed between runs, so nothing live is lost.
+      this.stopWorkspace(updated);
+      for (const pane of runtime.panes) pane.terminal?.dispose();
+      runtime.grid.remove();
+      this.workspaceViews.delete(updated.id);
+    } else if (runtime) {
+      runtime.workspace = updated;
+    }
+    this.store.set({ workspaces: state.workspaces.map((item) => (item.id === updated.id ? updated : item)) });
+    if (state.activeWorkspaceId === updated.id && panesChanged) this.ensureWorkspaceRuntime(updated);
+  }
+
+  /** Restart one swarm agent so it comes back on its new model (its task stays with the swarm). */
+  private async restartSwarmAgent(workspaceId: string, index: number): Promise<void> {
+    const workspace = this.store.get().workspaces.find((item) => item.id === workspaceId);
+    const runtime = this.workspaceViews.get(workspaceId);
+    if (!workspace || !runtime || !runtime.panes[index]) return;
+    runtime.workspace = workspace;
+    this.stopPane(runtime, index);
+    await new Promise((resolve) => window.setTimeout(resolve, 500));
+    await this.startPane(workspace, index, runtime);
+  }
+
   private async endSwarm(workspaceId: string): Promise<void> {
     const workspace = this.store.get().workspaces.find((item) => item.id === workspaceId);
     if (!workspace) return;
-    this.confirmDialog.setCopy(
-      `End the swarm in "${workspace.name}"?`,
-      "Its agents are stopped. The run log and discussion.md are kept in the project's .zani/swarm folder.",
-      "End run",
-    );
-    if (!(await this.confirmDialog.ask())) return;
+    // The End run button is already a two-click confirm; no extra dialog.
     try {
       await swarmApi.stop(workspaceId);
     } catch (err) {
@@ -2357,8 +2521,20 @@ class HarnessApp {
     const runtime = this.workspaceViews.get(workspaceId);
     if (!runtime) return;
     this.swarm.setTerminals(true);
-    if (runtime.panes.length > 1 && runtime.maximizedPane !== index) this.toggleMaximizePane(runtime, index);
+    if (runtime.panes.length > 1 && runtime.maximizedPane !== index) {
+      this.toggleMaximizePane(runtime, index);
+      this.swarmMaximized = { workspaceId, index };
+    }
     requestAnimationFrame(() => requestAnimationFrame(() => runtime.panes[index]?.terminal?.show(true)));
+  }
+
+  /** Undo the maximize that opening an agent from the swarm did. */
+  private restoreSwarmPane(): void {
+    const opened = this.swarmMaximized;
+    this.swarmMaximized = null;
+    if (!opened) return;
+    const runtime = this.workspaceViews.get(opened.workspaceId);
+    if (runtime && runtime.maximizedPane === opened.index) this.toggleMaximizePane(runtime, opened.index);
   }
 
   private refitActiveTerminals(): void {
@@ -2745,6 +2921,8 @@ class HarnessApp {
         for (const pane of runtime.panes) pane.terminal?.refreshAvatar();
       }
       this.render(this.store.get());
+    } else if (this.prefs.uiTheme === "swarm") {
+      this.render(this.store.get()); // e.g. the swarm agent limit changed
     }
     this.syncZenUI();
     this.renderHeroThemes();
@@ -3033,4 +3211,15 @@ export async function boot(): Promise<void> {
   } catch (err) {
     renderFatal(root, err);
   }
+}
+
+/** Columns × rows for a pane grid. The classic layouts up to 8; past that (Swarm can hold up to 30), close to square. */
+function gridShape(slots: number): [number, number] {
+  if (slots <= 1) return [1, 1];
+  if (slots === 2) return [2, 1];
+  if (slots <= 4) return [2, 2];
+  if (slots <= 6) return [3, 2];
+  if (slots <= 8) return [4, 2];
+  const cols = Math.ceil(Math.sqrt(slots));
+  return [cols, Math.ceil(slots / cols)];
 }

@@ -86,7 +86,12 @@ export type UIPreferences = {
   zenMode: boolean;
   /** Only used when uiTheme is frequency; percent of max playback level. */
   frequencyMergeThreshold: number;
+  /** Swarm: most agents one workspace may hold (each runs a real CLI, so keep it sane). */
+  swarmMaxAgents: number;
 };
+
+export const SWARM_MAX_AGENTS_DEFAULT = 12;
+export const SWARM_MAX_AGENTS_LIMIT = 30;
 
 export type ThemeSpec = {
   id: ThemeId;
@@ -671,6 +676,7 @@ export const DEFAULT_PREFS: UIPreferences = {
   terminalFontSize: 13,
   zenMode: false,
   frequencyMergeThreshold: FREQUENCY_MERGE_THRESHOLD_DEFAULT,
+  swarmMaxAgents: SWARM_MAX_AGENTS_DEFAULT,
 };
 
 export function normalizeFrequencyMergeThreshold(raw: unknown): number {
@@ -716,6 +722,10 @@ export function normalizePreferences(raw: unknown): UIPreferences {
     terminalFontSize: fontSize,
     zenMode: Boolean(parsed.zenMode),
     frequencyMergeThreshold: normalizeFrequencyMergeThreshold(parsed.frequencyMergeThreshold),
+    swarmMaxAgents:
+      typeof parsed.swarmMaxAgents === "number" && parsed.swarmMaxAgents >= 2
+        ? Math.min(SWARM_MAX_AGENTS_LIMIT, Math.round(parsed.swarmMaxAgents))
+        : SWARM_MAX_AGENTS_DEFAULT,
   };
 }
 
