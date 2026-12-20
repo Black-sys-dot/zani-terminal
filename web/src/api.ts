@@ -316,6 +316,11 @@ export const swarmApi = {
     command(`/api/swarm/${encodeURIComponent(workspaceId)}/continue`, jsonInit("POST", { to: "master", text })),
   say: (workspaceId: string, to: string, text: string) =>
     command(`/api/swarm/${encodeURIComponent(workspaceId)}/say`, jsonInit("POST", { to, text })),
+  attach: (workspaceId: string, file: Blob, name: string) =>
+    request<{ path: string }>(
+      `/api/swarm/${encodeURIComponent(workspaceId)}/attach?name=${encodeURIComponent(name)}`,
+      { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file },
+    ),
   tree: (workspaceId: string) =>
     request<{ files: string[] }>(`/api/swarm/${encodeURIComponent(workspaceId)}/tree`),
   file: (workspaceId: string, path: string) =>

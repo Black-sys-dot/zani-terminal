@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import os
 from contextlib import suppress
 
-from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel
 
 from core.platform.agents_store import get_agent
@@ -164,6 +165,38 @@ def swarm_continue(workspace_id: str, body: HumanMessage):
     except SwarmError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True}
+
+
+MAX_ATTACHMENT = 25 * 1024 * 1024
+ATTACH_DIR = os.path.join(".zani", "swarm", "attachments")
+
+
+@router.post("/api/swarm/{workspace_id}/attach")
+async def swarm_attach(workspace_id: str, request: Request, name: str = "pasted", project: str = Depends(get_project)):
+    """Save a pasted or dropped file inside the workspace folder (under .zani/,
+    which the swarm's file tree and watcher skip) so every agent can open it
+    without a permission prompt. Returns the project-relative path."""
+    workspace = get_workspace(project, workspace_id)
+    if workspace is None:
+        raise HTTPException(404, "Unknown workspace")
+    cwd = workspace.cwd or project
+    if not os.path.isdir(cwd):
+        raise HTTPException(400, f"Workspace folder does not exist: {cwd}")
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > MAX_ATTACHMENT:
+            raise HTTPException(413, "Attachments can be at most 25 MB")
+    if not data:
+        raise HTTPException(400, "Empty file")
+    base = os.path.basename(name.replace("\\", "/")).strip() or "pasted"
+    base = re.sub(r"[^A-Za-z0-9._-]+", "-", base).strip(".-")[:80] or "pasted"
+    rel = os.path.join(ATTACH_DIR, f"{time.strftime('%H%M%S')}-{os.urandom(2).hex()}-{base}")
+    folder = os.path.join(cwd, ATTACH_DIR)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(cwd, rel), "wb") as handle:
+        handle.write(data)
+    return {"path": rel.replace(os.sep, "/")}
 
 
 @router.get("/api/swarm/{workspace_id}/tree")

@@ -406,6 +406,7 @@ def kickoff_text(run: SwarmRun, member: Member, linked: bool, kind: str = "") ->
             f"Your team: {roster}. Call situation on the {tools} server (Zani Swarm, not your own swarm feature), look at the project, then call plan() with round 1: "
             "one task per child with owner, why, done_when and files. Keep everyone busy; do not write code yourself. "
             "Talk to the human with post(to='human'): a one-line hello with your plan, answers to their messages, and anything they must decide."
+            " A tag like [image: path] or [file: path] in a human message is a file they attached (path relative to the project): open it yourself, and pass the path to any agent whose task needs it."
             + (f" EARLIER IN THIS FOLDER (a previous swarm run, for context; the code it left is in the project): {run.previous.replace(chr(10), ' / ')}" if run.previous else "")
         )
     return (
