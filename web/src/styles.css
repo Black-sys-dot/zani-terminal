@@ -10051,3 +10051,7 @@ body.is-zen .sw-zen-exit {
   background: var(--tb-sky);
   animation: none;
 }
+
+/* Swarm: pasted / dropped attachments */
+.sw-composer-box.is-drop { outline: 3px dashed var(--tb-ink, #222); outline-offset: 3px; }
+.sw-input.is-attaching { opacity: .6; cursor: progress; }

@@ -319,6 +319,7 @@ export class Swarm {
   private chatSeen = new Map<string, number>();
   private chatKey = "";
   /** After a finished run: the next message starts a fresh mission instead of continuing. */
+  private attaching = 0;
   private freshNext = false;
   private readonly newBtn: HTMLButtonElement;
   private consoleClose: (() => void) | null = null;
@@ -509,6 +510,29 @@ export class Swarm {
         event.preventDefault();
         void this.submit();
       }
+    });
+    // Pasted or dropped images/files: save them in the workspace folder and
+    // put a tag with their path in the message, so the master can open them.
+    // Files must be read from the event now: the DataTransfer empties after.
+    this.input.addEventListener("paste", (event: ClipboardEvent) => {
+      const files = Array.from(event.clipboardData?.files ?? []);
+      if (!files.length) return;
+      event.preventDefault();
+      void this.attachFiles(files);
+    });
+    const box = this.composer.querySelector(".sw-composer-box") as HTMLElement;
+    box.addEventListener("dragover", (event: DragEvent) => {
+      if (!event.dataTransfer?.types.includes("Files")) return;
+      event.preventDefault();
+      box.classList.add("is-drop");
+    });
+    box.addEventListener("dragleave", () => box.classList.remove("is-drop"));
+    box.addEventListener("drop", (event: DragEvent) => {
+      box.classList.remove("is-drop");
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      if (!files.length) return;
+      event.preventDefault();
+      void this.attachFiles(files);
     });
     this.input.addEventListener("input", () => {
       this.fitInput();
@@ -905,10 +929,43 @@ export class Swarm {
     return Boolean(status && status !== "done" && status !== "stopped");
   }
 
+  private async attachFiles(files: File[]): Promise<void> {
+    const workspace = this.workspace();
+    if (!workspace) return;
+    this.errorEl.hidden = true;
+    this.attaching += 1;
+    this.input.classList.add("is-attaching");
+    this.syncSend();
+    const tags: string[] = [];
+    for (const file of files) {
+      const ext = (file.type.split("/")[1] || "png").replace(/[^a-z0-9]/gi, "").slice(0, 5);
+      const name = file.name || `pasted.${ext}`;
+      try {
+        const { path } = await swarmApi.attach(workspace.id, file, name);
+        tags.push(`[${file.type.startsWith("image/") ? "image" : "file"}: ${path}]`);
+      } catch (err) {
+        this.showError(`Could not attach ${name}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    this.attaching -= 1;
+    if (!this.attaching) this.input.classList.remove("is-attaching");
+    if (tags.length) {
+      const { selectionStart: from, selectionEnd: to, value } = this.input;
+      const before = value.slice(0, from);
+      const insert = `${before && !/\s$/.test(before) ? " " : ""}${tags.join(" ")} `;
+      this.input.value = before + insert + value.slice(to);
+      const caret = from + insert.length;
+      this.input.setSelectionRange(caret, caret);
+      this.input.focus();
+      this.fitInput();
+    }
+    this.syncSend();
+  }
+
   private async submit(): Promise<void> {
     const text = this.input.value.trim();
     const workspace = this.workspace();
-    if (!text || !workspace || this.launching) return;
+    if (!text || !workspace || this.launching || this.attaching) return;
     this.errorEl.hidden = true;
     if (this.isLive()) {
       this.input.value = "";
@@ -1344,7 +1401,7 @@ export class Swarm {
   }
 
   private syncSend(): void {
-    this.sendBtn.disabled = this.launching || !this.input.value.trim();
+    this.sendBtn.disabled = this.launching || this.attaching > 0 || !this.input.value.trim();
   }
 
   // ============================================================ mode
