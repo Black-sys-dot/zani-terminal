@@ -1,459 +1,244 @@
-# ⚡ ZANI Terminal  
-**Agentic CLI system with intelligent caching, memory compression, and project-aware reasoning**
+# ⚡ Zani Terminal
+
+**A coding agent that lives in your terminal, and a desktop app for running many agents side by side.**
 
 ![Python](https://img.shields.io/badge/Python-3.12%2B-blue)
-![Model](https://img.shields.io/badge/Gemini-API-purple)
-![Interface](https://img.shields.io/badge/Interface-CLI-black)
-![Architecture](https://img.shields.io/badge/Architecture-Agentic-orange)
-![Status](https://img.shields.io/badge/Version-V1-green)
+![Models](https://img.shields.io/badge/Models-OpenRouter-purple)
+![Tools](https://img.shields.io/badge/Tools-MCP-orange)
+![Interface](https://img.shields.io/badge/Interface-Terminal-black)
+
+You give Zani a task. It finds the code, edits it, runs it, reads the errors and tries again.
+
+The agent loop, the tool servers and the memory system are written from scratch in Python, without an agent framework.
+
+This repo has two parts:
+
+| Part | What it is | Start it with |
+|---|---|---|
+| **Zani agent** | The AI coding agent, with its own terminal UI | `zani tui` |
+| **Zani platform** | A web and desktop app that runs agent CLIs (Zani, Claude Code, Codex and others) in one window | `zani web` |
 
 ---
 
-## 🚀 What is ZANI?
-
-ZANI Terminal is a **project-aware AI CLI agent** that understands your entire codebase, remembers conversations, manages context automatically, and executes real file operations safely.
-
-It is designed to behave like a persistent engineering partner inside your terminal.
-
-Core idea:
-
-- Scan project once  
-- Cache intelligently  
-- Track changes  
-- Compress history  
-- Execute tools safely  
-- Keep token usage efficient  
-
-This is not a chatbot wrapper.  
-This is a **stateful agent runtime**.
-
----
-
-## 🧠 Core Capabilities
-
-### 🔹 Project Awareness
-- Scans full workspace
-- Builds structured project context
-- Tracks file hashes and size changes
-- Detects change magnitude
-
-### 🔹 Explicit Cache System
-- Creates persistent project cache
-- Detects when cache becomes outdated
-- Rebuild recommendation based on change %
-- TTL based expiration
-- User always confirms rebuild
-
-### 🔹 Implicit Cache Optimization
-- Stable token ordering
-- Predictable context layout
-- Designed for maximum cache reuse
-
-### 🔹 Memory System
-- Stores full conversation history
-- Automatic compression when threshold reached
-- Preserves architecture decisions and file updates
-- Genesis snapshot of initial codebase
-
-### 🔹 Tool Execution Engine
-- Safe tool calling
-- User confirmation required
-- File writes tracked into memory
-- Chat mode blocks tools
-- Act mode allows tools
-
-### 🔹 Terminal Visual System
-- Rich UI panels
-- Token usage receipts
-- Context size reporting
-- ANSI rendered character art
-
----
-
-## 🧱 Architecture Overview
+## 🧠 How the agent works
 
 ```
-User Command
-    ↓
-CLI Parser
-    ↓
-Workspace Scan
-    ↓
-Cache Decision Engine
-    ↓
-Memory Compression (if needed)
-    ↓
-Session Builder
-    ↓
-Model Interaction
-    ↓
-Tool Execution (optional)
-    ↓
-State Persistence
+You type a task
+      ↓
+Is the history too big?  ── yes ──→  compact it
+      ↓
+Send the history and the tool list to the model
+      ↓
+Did the model ask for a tool?
+      ├── yes ──→  run it, add the result to the history, go again
+      └── no  ──→  show the answer, save the chat
 ```
 
----
+The model decides what to do, Zani runs the tool, and the result goes back to the model. A turn stops after 6 rounds, so the agent cannot run forever.
 
-## 📦 Project Structure
+The loop is `orchestration_loop` in [`core/mcp_orchestrator.py`](core/mcp_orchestrator.py).
 
-```
-zani-terminal/
-│
-├── pyproject.toml
-├── zani.py
-├── .env.example
-│
-├── core/
-│   ├── zani_brain.py
-│   ├── cache_manager.py
-│   ├── memory.py
-│   ├── tools.py
-│   ├── project_state.py
-│   ├── registry_manager.py
-│   ├── rebake_engine.py
-│   ├── safety_layers.py
-│   └── visuals.py
-│
-├── config/
-│   └── settings.yaml
-│
-└── .zani/
-    ├── history.json
-    └── registry.json
-```
+### Tools
 
----
+Tools run as separate [MCP](https://modelcontextprotocol.io) servers, so a new tool does not change the loop.
 
-## ⚙️ Requirements
+| Server | Tools |
+|---|---|
+| **Filesystem** | `read_file`, `write_file`, `list_directory`, `zani_global_search` |
+| **Bash** | `run_bash_command` |
+| **LSP** (optional) | Code intelligence such as references and diagnostics, from the project's language server |
 
-- **Docker** (Engine running, your user allowed to run `docker`)
-- Interactive terminal (`-it`; any modern terminal — no Kitty required)
-- **OpenRouter** or **Google Gemini** API key
-- Internet on first run (image build pulls base layers + Go module)
+The LSP server starts only when both `mcp-language-server` and a language server for the project are installed. Without them, Zani carries on with file search and bash.
 
-Everything else (`pylsp`, `mcp-language-server`, Python stack) ships **inside the image**.
+### Memory
+
+Long sessions outgrow a model's context window. When the history passes a set size, Zani keeps the last 3 turns exactly as they were and replaces everything older with three short sections:
+
+1. **A summary** of the conversation so far.
+2. **A list of the tool calls** already made, without their outputs.
+3. **A digest** of what those outputs showed.
+
+Before the model summarizes anything, plain code shrinks the big outputs. A source file becomes its imports and definitions, a long log keeps its start, end and error lines, and search results keep only their locations.
+
+Each section has a hard size limit, so the compacted part stays small however long the session runs. If a summary call fails, Zani falls back to cutting the text down.
+
+See [`core/context_distiller.py`](core/context_distiller.py) and [`core/context_summarizer.py`](core/context_summarizer.py).
+
+### Also in the agent
+
+- **Saved chats** for each project, which you can reopen with `/resume`
+- **Model switching** with `/model`
+- **Text and speech** replies with `/TaS`, on models that support audio
+- **Token tracking** per project, kept between sessions
 
 ---
 
 ## 📦 Install
 
-1. Clone or copy this repository (keep the folder — the launcher builds from it).
+You need:
 
-2. Put the **`zani`** shell launcher on your PATH:
+- Docker, running, and usable without `sudo`
+- An [OpenRouter](https://openrouter.ai) API key
 
 ```bash
-chmod +x /path/to/zani-terminal/zani
-ln -sf /path/to/zani-terminal/zani ~/.local/bin/zani
+git clone https://github.com/Black-sys-dot/zani-terminal.git
+cd zani-terminal
+mkdir -p ~/.local/bin
+ln -sf "$PWD/zani" ~/.local/bin/zani
+cp .env.example .env
 ```
 
-3. From **any project directory**:
+Put your key in `.env`:
+
+```env
+OPENROUTER_KEY="your_key_here"
+```
+
+Then start Zani from any project folder:
 
 ```bash
 cd /path/to/your/project
 zani tui
 ```
 
-The **first** `zani tui` builds `zani-terminal:latest` automatically (several minutes). Later runs start immediately.
+The first run builds the Docker image, which takes a few minutes. The container gets your current folder as `/workspace`.
+
+To use a different key for one project, put it in that project's `.zani.env`. Zani creates this file on the first run. Never commit `.env` or `.zani.env`.
+
+### Without Docker
 
 ```bash
-zani build   # force rebuild after you change Zani
-zani help
+python3 -m venv .venv
+.venv/bin/pip install -e .
 ```
 
-The container mounts your **current directory** as `/workspace` and creates **`.zani.env`** there on first run if needed.
-
----
-
-## 🔐 API Key Setup (GLOBAL MACHINE ENV)
-
-ZANI reads the API key from your system environment.
-
-### Windows
-
-```
-System Properties → Environment Variables → New
-Name: GOOGLE_API_KEY
-Value: your_key_here
-```
-
-Restart terminal after setting.
-
-### Linux / macOS
-
-Add this to your shell configuration (e.g., `~/.bashrc`, `~/.zshrc`, or `~/.profile`):
+Then, from your project folder:
 
 ```bash
-export GOOGLE_API_KEY="your_key_here"
+ZANI_HOST_TUI=1 /path/to/zani-terminal/.venv/bin/python /path/to/zani-terminal/zani.py tui
 ```
 
-And reload your shell:
-```bash
-source ~/.bashrc  # or source ~/.zshrc
-```
-
-### `.env` File (Alternative Setup)
-
-Keys are loaded inside the container from:
-
-1. **`<zani-repo>/.env`** — optional machine-wide default (copy from `.env.example` next to the launcher).
-2. **`<project>/.zani.env`** — per project (created empty on first `zani tui`; project values override the repo `.env`).
-
-Never commit real `.env` or `.zani.env` files.
-
-Inside `.env`:
-```env
-GOOGLE_API_KEY="your_key_here"
-```
-
-Why global?
-
-- Works from any directory
-- No need to reconfigure per project
-- Enables universal CLI access
-
----
-
-## 🧩 How ZANI Is Made Globally Accessible
-
-Symlink the **Docker launcher** `zani` (repo root) into a directory on your `PATH`:
-
-```bash
-chmod +x /path/to/zani-terminal/zani
-ln -sf /path/to/zani-terminal/zani ~/.local/bin/zani
-```
-
-Result:
-
-```bash
-zani tui
-```
-
-works from any directory on your machine.
-
-This gives full freedom:
-
-- any virtual environment
-- any project location
-- any install structure
-
----
-
-## 🚀 First Time Setup
-
-From your project directory, set `GOOGLE_API_KEY` or `OPENROUTER_KEY` (see API Key Setup), then:
-
-```
-zani tui
-```
-
-Use the full character harness:
-
-```
-zani tui --zani
-```
+The agent's shell commands then run directly on your machine, so Docker is the safer choice.
 
 ---
 
 ## 💬 Commands
 
-| Command | Description |
-|---------|-------------|
-| `zani tui` | Base terminal UI (MCP tools, chat/act modes inside the TUI) |
-| `zani tui --zani` | Full Zani visual profile (portrait, backdrop, framed panels) |
+| Command | What it does |
+|---|---|
+| `zani tui` | Start the agent |
+| `zani tui --zani` | Start the agent with the full Zani character look and extra rules for secret files |
+| `zani web` | Start the platform at `http://127.0.0.1:8787` |
+| `zani harness list` | Show which agent CLIs are installed |
+| `zani build` | Rebuild the Docker image |
+| `zani help` | Show help |
+
+`zani web` and `zani harness` run outside Docker and need the setup in [The platform](#the-platform).
+
+Inside the agent:
+
+| Command | What it does |
+|---|---|
+| `/model` | Switch the model |
+| `/TaS` | Turn on text and speech |
+| `/new` | Start a new chat |
+| `/resume` | Open a saved chat |
+| `/clear` | Clear the screen and keep the agent's history |
+| `/allow-env` | Let the agent read `.env` for this session (`--zani` only) |
+| `/exit` | Quit |
+
+The default model is set in [`config/settings.yaml`](config/settings.yaml).
 
 ---
 
-## 🧠 Runtime Behavior
+## The platform
 
-Inside the TUI, **chat** and **act** modes control tool access (`/mode chat|act` or Ctrl+T). Each prompt includes a runtime block so the model knows whether tools are allowed.
+The platform runs agent CLIs in real terminals inside one window, grouped into workspaces. It finds the CLIs you already have and does not install any.
 
----
+- **Backend:** FastAPI, with terminals streamed over WebSockets
+- **Frontend:** TypeScript and xterm.js
+- **Desktop app:** Electron
+- **UI themes:** Classic, Mission Control and Frequency
 
-## 💾 Cache Lifecycle
+To run it from source:
 
-1. Project scanned
-2. Token size checked
-3. If threshold exceeded → recommend explicit cache
-4. File changes tracked continuously
-5. Change magnitude calculated
-6. Cache rebuild suggested when outdated
-7. User confirms rebuild
-
----
-
-## 🧾 Token Accounting
-
-After each run ZANI prints:
-
-- input tokens
-- output tokens
-- cached tokens
-- hit / miss status
-- project context size
-- conversation history size
-
-Full transparency.
-
----
-
-## 🧠 Memory Compression Logic
-
-When history exceeds threshold:
-
-- preserve summaries
-- preserve file modifications
-- summarize older conversation
-- keep recent interaction window
-
-This prevents context explosion.
-
----
-
-## ⚠️ Limitations & Usage Recommendations (v1)
-
-### 📁 Static File Filtering
-Zani currently skips machine and system files using **static exclusion rules only**.
-
-This means:
-
-- No intelligent filtering yet  
-- No semantic detection of irrelevant files  
-- No adaptive context pruning  
-- No dynamic project chunking  
-
-Zani simply ignores predefined paths and file patterns (for example `.zani`, virtual environments, etc.).
-
-Future versions may introduce smarter filtering, but for now the system relies on **explicit static exclusions only**.
-
----
-
-### 💰 Cost Awareness (Important)
-Zani builds and processes **full project context** to operate effectively.  
-Because of this, token usage depends heavily on project size.
-
-**Strong recommendation:**
-
-1. First test Zani on a **small project**
-2. Observe token usage
-3. Understand cache behavior
-4. Learn how rebakes affect cost
-5. Estimate realistic usage before scaling
-
-This helps you avoid unexpected costs and understand how the system behaves.
-
----
-
-### 🧪 Recommended Usage Scope (v1)
-Zani is currently optimized for:
-
-- Small projects  
-- Experimental repositories  
-- Learning workflows  
-- Architecture exploration  
-- Controlled environments  
-
----
-
-### 🚫 Not Recommended Yet
-For now, Zani is **not recommended for mid-size or large codebases**.
-
-Reasons:
-
-- Static filtering may include unnecessary files  
-- Context size can grow very quickly  
-- Cost estimation becomes harder  
-- Cache rebuilds can become expensive  
-- No advanced project chunking yet  
-
-Large repositories will work technically, but **efficiency and cost control are not fully optimized in this version**.
-
----
-
-### 👍 Best Practice
-Start small → observe behavior → scale gradually.
-
----
-
-### 🧯 Susy Behavior Recovery
-If the system starts behaving inconsistently (cache instability, strange responses, etc.):
-
-Restart the TUI from your project directory if session state looks wrong.
-
----
-
-## 🎥 Demo Videos
-
-### Polished Demo
-Shows agent workflow and capabilities.
-
-```
-https://www.linkedin.com/posts/sarvam-tarapure-a34b8a353_buildinpublic-agenticai-python-ugcPost-7431737801387245568-V33T?utm_source=share&utm_medium=member_desktop&rcm=ACoAAFhGBUgBXX12LIUudR9lGheAXqDoZonblCA
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e '.[web]'
+cd web && npm install && npm run build && cd ..
+./zani web --open
 ```
 
-### Raw Debug Session
-Unedited engineering session while building and debugging ZANI.
+**In progress:** a swarm mode, where one master agent plans the work and hands tasks to several others, is on the [`theme-4-swarm`](https://github.com/Black-sys-dot/zani-terminal/tree/theme-4-swarm) branch.
+
+---
+
+## 🗂️ Project structure
 
 ```
-https://drive.google.com/file/d/18o-wj8U9rcwwT60F5jvvScAg1ku9-MDE/view?usp=sharing
+zani-terminal/
+├── zani                        launcher script
+├── zani.py                     entry point and commands
+├── config/                     default model and the list of agent CLIs
+├── core/
+│   ├── mcp_orchestrator.py     the agent loop, tool routing, compaction
+│   ├── zani_brain.py           calls to the model
+│   ├── context_distiller.py    shrinks old tool outputs
+│   ├── context_summarizer.py   writes the summaries
+│   ├── harness_secrets.py      rules for secret files
+│   ├── conversation_store.py   saved chats
+│   ├── tui.py, base_tui.py     the terminal UI
+│   ├── servers/                filesystem and bash tool servers
+│   ├── platform/               workspaces and agents
+│   └── web/                    platform backend
+├── web/                        platform frontend
+└── app/                        desktop app
 ```
 
----
-
-## ⚠️ Sus Behavior Recovery
-
-If the TUI behaves unstable, quit and run `zani tui` again from a clean terminal in your project directory.
+Zani keeps its data for each project, such as chats and token totals, in that project's `.zani/` folder.
 
 ---
 
-## 🧪 Development Philosophy
+## 🔒 Safety
 
-- deterministic context ordering
-- token efficiency first
-- user control over automation
-- persistent agent memory
-- explicit safety confirmation
-- reproducible execution environment
+- The file tools are meant to stay inside the project folder.
+- The file tools refuse `.zani.env`. They also refuse `.env`, unless you allow it with `/allow-env`.
+- With `--zani`, `git add .` is blocked, and so are commits with secret files staged.
+- In Docker, the agent can reach your project folder and Zani's own files (including its `.env`), not the rest of your disk.
 
----
-
-## 🧩 Why This Project Exists
-
-Most AI tools are stateless prompt responders.
-
-ZANI is designed as:
-
-- a persistent engineering entity
-- aware of your full codebase
-- able to modify files safely
-- optimized for long running projects
-- built for real development workflows
+**Zani does not ask before it edits a file or runs a command.** Shell commands do not go through the file rules, so a command can still read `.env`, API key included. Use Docker, and keep your work in git so you can undo changes.
 
 ---
 
-## 📜 License
+## ⚠️ Known limits
 
-Personal project.  
-Use freely for learning and experimentation.
+- **Use OpenRouter.** The direct Google provider is currently broken.
+- Compaction starts at about 500,000 tokens. That is more than some models can hold, including the default one.
+- Token counts for the history are estimates, at about 4 characters per token.
+- CI checks that the package installs and imports. There is no full test suite yet.
+
+---
+
+## 🛣️ Next
+
+- Ask before risky commands
+- Set the compaction limit from each model's context size
+- Fix the Google provider
+- Add tests for the loop and compaction
+
+---
+
+## 🎥 Demos
+
+These were recorded with the first version of Zani, so the interface has changed since. That version is on the [`legacy`](https://github.com/Black-sys-dot/zani-terminal/tree/legacy) branch.
+
+- [Demo](https://www.linkedin.com/posts/sarvam-tarapure-a34b8a353_buildinpublic-agenticai-python-ugcPost-7431737801387245568-V33T)
+- [Raw debug session](https://drive.google.com/file/d/18o-wj8U9rcwwT60F5jvvScAg1ku9-MDE/view?usp=sharing)
 
 ---
 
 ## 👤 Author
 
-Built as an experimental agentic terminal system exploring:
+Built by **Sarvam Tarapure** ([@Black-sys-dot](https://github.com/Black-sys-dot)).
 
-- persistent context design
-- explicit caching strategy
-- memory compression
-- project change detection
-- tool mediated execution
-
----
-
-## ⭐ If You Like This Project
-
-Star the repo or fork it and build your own agent runtime.
-
-```
-The future of development is not prompting tools.
-It is building systems that remember.
-```
+Personal project. Use freely for learning and experimentation.
